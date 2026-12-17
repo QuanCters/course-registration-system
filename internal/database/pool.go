@@ -13,14 +13,25 @@ import (
 
 const rollbackTimeout = 5 * time.Second
 
+// PoolConfig defines connection and sizing parameters for a PostgreSQL pool.
+type PoolConfig struct {
+	URL      string
+	MaxConns int32
+}
+
 // NewPool creates a PostgreSQL connection pool and verifies connectivity.
-func NewPool(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
-	cfg, err := pgxpool.ParseConfig(databaseURL)
+func NewPool(ctx context.Context, cfg PoolConfig) (*pgxpool.Pool, error) {
+	if cfg.MaxConns <= 0 {
+		return nil, fmt.Errorf("pool max conns must be >= 1, got %d", cfg.MaxConns)
+	}
+
+	poolCfg, err := pgxpool.ParseConfig(cfg.URL)
 	if err != nil {
 		return nil, fmt.Errorf("parse database config: %w", err)
 	}
+	poolCfg.MaxConns = cfg.MaxConns
 
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		return nil, fmt.Errorf("create database pool: %w", err)
 	}
@@ -50,6 +61,11 @@ func NewStore(pool *pgxpool.Pool) *Store {
 // Queries returns the non-transactional sqlc query set.
 func (s *Store) Queries() *Queries {
 	return s.queries
+}
+
+// DB returns the underlying DBTX backed by the store's pool.
+func (s *Store) DB() DBTX {
+	return s.pool
 }
 
 // Ping verifies database connectivity by executing a lightweight sqlc query.

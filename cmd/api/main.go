@@ -35,7 +35,10 @@ func run() error {
 	dbCtx, dbCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer dbCancel()
 
-	pool, err := database.NewPool(dbCtx, cfg.DatabaseURL)
+	pool, err := database.NewPool(dbCtx, database.PoolConfig{
+		URL:      cfg.DatabaseURL,
+		MaxConns: cfg.DBMaxConns,
+	})
 	if err != nil {
 		return fmt.Errorf("connect database: %w", err)
 	}

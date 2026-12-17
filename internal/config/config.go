@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"strconv"
@@ -10,12 +11,26 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const defaultDatabaseURL = "postgres://postgres:postgres@localhost:5432/course_registration?sslmode=disable"
+const (
+	defaultDatabaseURL         = "postgres://reg_app:reg_app@localhost:5432/course_registration?sslmode=disable"
+	defaultAuthDatabaseURL     = "postgres://reg_auth:reg_auth@localhost:5432/course_registration?sslmode=disable"
+	defaultDBMaxConns          = "16"
+	defaultAuthDBMaxConns      = "2"
+	defaultMaxPasswordHashes   = "4"
+	defaultLoginRateLimitRPS   = "20"
+	defaultLoginRateLimitBurst = "40"
+)
 
 type Config struct {
-	Address     string
-	GinMode     string
-	DatabaseURL string
+	Address             string
+	GinMode             string
+	DatabaseURL         string
+	AuthDatabaseURL     string
+	DBMaxConns          int32
+	AuthDBMaxConns      int32
+	MaxPasswordHashes   int
+	LoginRateLimitRPS   float64
+	LoginRateLimitBurst int
 }
 
 // Load reads process environment variables. It does not read a .env file.
@@ -33,29 +48,93 @@ func Load() (Config, error) {
 	}
 
 	databaseURL := envOrDefault("DATABASE_URL", defaultDatabaseURL)
-	if err := validateDatabaseURL(databaseURL); err != nil {
+	if err := validateDatabaseURL("DATABASE_URL", databaseURL); err != nil {
+		return Config{}, err
+	}
+
+	authDatabaseURL := envOrDefault("AUTH_DATABASE_URL", defaultAuthDatabaseURL)
+	if err := validateDatabaseURL("AUTH_DATABASE_URL", authDatabaseURL); err != nil {
+		return Config{}, err
+	}
+
+	dbMaxConns, err := parsePositiveInt32("DB_MAX_CONNS", defaultDBMaxConns)
+	if err != nil {
+		return Config{}, err
+	}
+
+	authDBMaxConns, err := parsePositiveInt32("AUTH_DB_MAX_CONNS", defaultAuthDBMaxConns)
+	if err != nil {
+		return Config{}, err
+	}
+
+	maxPasswordHashes, err := parseMinInt("MAX_PASSWORD_HASHES", defaultMaxPasswordHashes, 1)
+	if err != nil {
+		return Config{}, err
+	}
+
+	loginRateLimitRPS, err := parseNonNegativeFloat("LOGIN_RATE_LIMIT_RPS", defaultLoginRateLimitRPS)
+	if err != nil {
+		return Config{}, err
+	}
+
+	minBurst := 0
+	if loginRateLimitRPS > 0 {
+		minBurst = 1
+	}
+	loginRateLimitBurst, err := parseMinInt("LOGIN_RATE_LIMIT_BURST", defaultLoginRateLimitBurst, minBurst)
+	if err != nil {
 		return Config{}, err
 	}
 
 	return Config{
-		Address:     ":" + strconv.Itoa(port),
-		GinMode:     mode,
-		DatabaseURL: databaseURL,
+		Address:             ":" + strconv.Itoa(port),
+		GinMode:             mode,
+		DatabaseURL:         databaseURL,
+		AuthDatabaseURL:     authDatabaseURL,
+		DBMaxConns:          dbMaxConns,
+		AuthDBMaxConns:      authDBMaxConns,
+		MaxPasswordHashes:   maxPasswordHashes,
+		LoginRateLimitRPS:   loginRateLimitRPS,
+		LoginRateLimitBurst: loginRateLimitBurst,
 	}, nil
 }
 
-func validateDatabaseURL(raw string) error {
+func validateDatabaseURL(key, raw string) error {
 	if strings.TrimSpace(raw) == "" {
-		return fmt.Errorf("DATABASE_URL must not be empty")
+		return fmt.Errorf("%s must not be empty", key)
 	}
 	parsed, err := url.Parse(raw)
 	if err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") {
-		return fmt.Errorf("DATABASE_URL must be a postgres:// or postgresql:// URL")
+		return fmt.Errorf("%s must be a postgres:// or postgresql:// URL", key)
 	}
 	if _, err := pgxpool.ParseConfig(raw); err != nil {
-		return fmt.Errorf("DATABASE_URL is invalid: %w", err)
+		return fmt.Errorf("%s is invalid: %w", key, err)
 	}
 	return nil
+}
+
+func parsePositiveInt32(key, fallback string) (int32, error) {
+	v, err := strconv.ParseInt(envOrDefault(key, fallback), 10, 32)
+	if err != nil || v < 1 {
+		return 0, fmt.Errorf("%s must be an int32 >= 1", key)
+	}
+	return int32(v), nil
+}
+
+func parseMinInt(key, fallback string, min int) (int, error) {
+	v, err := strconv.Atoi(envOrDefault(key, fallback))
+	if err != nil || v < min {
+		return 0, fmt.Errorf("%s must be an integer >= %d", key, min)
+	}
+	return v, nil
+}
+
+func parseNonNegativeFloat(key, fallback string) (float64, error) {
+	v, err := strconv.ParseFloat(envOrDefault(key, fallback), 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return 0, fmt.Errorf("%s must be a finite number >= 0", key)
+	}
+	return v, nil
 }
 
 func envOrDefault(key, fallback string) string {

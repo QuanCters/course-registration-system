@@ -9,7 +9,23 @@ import (
 	"time"
 
 	"course-registration-system/internal/config"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
+
+func assertPgSQLState(t *testing.T, err error, wantCode string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected PostgreSQL error with SQLSTATE %s, got nil", wantCode)
+	}
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		t.Fatalf("expected *pgconn.PgError with SQLSTATE %s, got %T: %v", wantCode, err, err)
+	}
+	if pgErr.Code != wantCode {
+		t.Fatalf("got SQLSTATE %s (%s), want %s", pgErr.Code, pgErr.Message, wantCode)
+	}
+}
 
 func TestStoreIntegration(t *testing.T) {
 	cfg, err := config.Load()
@@ -20,18 +36,39 @@ func TestStoreIntegration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	pool, err := NewPool(ctx, cfg.DatabaseURL)
+	appPool, err := NewPool(ctx, PoolConfig{
+		URL:      cfg.DatabaseURL,
+		MaxConns: cfg.DBMaxConns,
+	})
 	if err != nil {
-		t.Fatalf("connect database: %v", err)
+		t.Fatalf("connect app database: %v", err)
 	}
-	store := NewStore(pool)
-	defer store.Close()
+	appStore := NewStore(appPool)
+	defer appStore.Close()
 
-	if err := store.Ping(ctx); err != nil {
-		t.Fatalf("ping failed: %v", err)
+	authPool, err := NewPool(ctx, PoolConfig{
+		URL:      cfg.AuthDatabaseURL,
+		MaxConns: cfg.AuthDBMaxConns,
+	})
+	if err != nil {
+		t.Fatalf("connect auth database: %v", err)
+	}
+	authStore := NewStore(authPool)
+	defer authStore.Close()
+
+	if err := appStore.Ping(ctx); err != nil {
+		t.Fatalf("app store ping failed: %v", err)
+	}
+	if err := authStore.Ping(ctx); err != nil {
+		t.Fatalf("auth store ping failed: %v", err)
 	}
 
-	if err := store.WithTx(ctx, func(q *Queries) error {
+	var ok int
+	if err := appStore.DB().QueryRow(ctx, "SELECT 1::int").Scan(&ok); err != nil || ok != 1 {
+		t.Fatalf("appStore.DB() query failed: ok=%d err=%v", ok, err)
+	}
+
+	if err := appStore.WithTx(ctx, func(q *Queries) error {
 		ok, err := q.Ping(ctx)
 		if err != nil {
 			return err
@@ -45,9 +82,18 @@ func TestStoreIntegration(t *testing.T) {
 	}
 
 	sentinel := errors.New("force rollback")
-	if err := store.WithTx(ctx, func(q *Queries) error {
+	if err := appStore.WithTx(ctx, func(q *Queries) error {
 		return sentinel
 	}); !errors.Is(err, sentinel) {
 		t.Fatalf("err = %v, want %v", err, sentinel)
 	}
+
+	_, err = appPool.Exec(ctx, "SELECT 1 FROM iam.users LIMIT 1")
+	assertPgSQLState(t, err, "42501")
+
+	_, err = appPool.Exec(ctx, "SELECT * FROM api.login_material($1)", "nobody")
+	assertPgSQLState(t, err, "42501")
+
+	_, err = authPool.Exec(ctx, "SELECT api.logout($1)", []byte{0})
+	assertPgSQLState(t, err, "42501")
 }
