@@ -3,3 +3,51 @@
 //   sqlc v1.31.1
 
 package database
+
+import (
+	"github.com/jackc/pgx/v5/pgtype"
+)
+
+type RegistrationCorequisiteReview struct {
+	EnrollmentID        int64
+	StudentID           int64
+	SectionID           int64
+	LabID               *int64
+	SemesterID          int64
+	CourseID            int64
+	GroupNo             int32
+	CancelledSectionIds []int64
+	LastCancellationAt  pgtype.Timestamptz
+	MissingRequirement  string
+}
+
+type SchedulingRegistrationOption struct {
+	OfferingID        int64
+	SectionID         int64
+	SectionCode       string
+	LabID             *int64
+	LabCode           *string
+	SectionCapacity   int16
+	LabCapacity       *int16
+	SectionEnrollment int32
+	LabEnrollment     *int32
+	SectionRemaining  int32
+	LabRemaining      *int32
+	AvailableSeats    int32
+}
+
+type SchedulingUnderfilledSection struct {
+	SectionID      int64
+	SectionCode    string
+	OfferingID     int64
+	SemesterID     int64
+	CourseID       int64
+	Capacity       int16
+	MinEnrollment  *int16
+	ActiveCount    int32
+	RemainingSeats int32
+	CancelledAt    pgtype.Timestamptz
+	HasResults     bool
+	Underfilled    bool
+	MissingCount   int32
+}

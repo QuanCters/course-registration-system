@@ -6,10 +6,20 @@ package database
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type Querier interface {
+	CancelEnrollment(ctx context.Context, arg CancelEnrollmentParams) error
+	CancelUnderfilled(ctx context.Context, arg CancelUnderfilledParams) (int32, error)
+	ClassOptions(ctx context.Context, arg ClassOptionsParams) ([]SchedulingRegistrationOption, error)
+	Logout(ctx context.Context, tokenDigest []byte) error
+	OpenSession(ctx context.Context, arg OpenSessionParams) (pgtype.Timestamptz, error)
 	Ping(ctx context.Context) (int32, error)
+	ReviewCorequisites(ctx context.Context, arg ReviewCorequisitesParams) ([]RegistrationCorequisiteReview, error)
+	SetRole(ctx context.Context, arg SetRoleParams) error
+	UnderfilledSections(ctx context.Context, arg UnderfilledSectionsParams) ([]SchedulingUnderfilledSection, error)
 }
 
 var _ Querier = (*Queries)(nil)
