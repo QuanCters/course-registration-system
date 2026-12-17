@@ -13,6 +13,10 @@ import (
 
 	"course-registration-system/internal/config"
 	"course-registration-system/internal/database"
+	"course-registration-system/internal/handler"
+	"course-registration-system/internal/modules/iam"
+	"course-registration-system/internal/modules/registration"
+	"course-registration-system/internal/modules/scheduling"
 	"course-registration-system/internal/server"
 
 	"github.com/gin-gonic/gin"
@@ -35,19 +39,57 @@ func run() error {
 	dbCtx, dbCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer dbCancel()
 
-	pool, err := database.NewPool(dbCtx, database.PoolConfig{
+	appPool, err := database.NewPool(dbCtx, database.PoolConfig{
 		URL:      cfg.DatabaseURL,
 		MaxConns: cfg.DBMaxConns,
 	})
 	if err != nil {
-		return fmt.Errorf("connect database: %w", err)
+		return fmt.Errorf("connect app database: %w", err)
 	}
-	store := database.NewStore(pool)
-	defer store.Close()
+	appStore := database.NewStore(appPool)
+	defer appStore.Close()
+
+	authPool, err := database.NewPool(dbCtx, database.PoolConfig{
+		URL:      cfg.AuthDatabaseURL,
+		MaxConns: cfg.AuthDBMaxConns,
+	})
+	if err != nil {
+		return fmt.Errorf("connect auth database: %w", err)
+	}
+	authStore := database.NewStore(authPool)
+	defer authStore.Close()
+
+	iamRepo := iam.NewRepository(iam.RepositoryDeps{
+		AuthDB:      authStore.DB(),
+		AuthQuerier: authStore.Queries(),
+		AppQuerier:  appStore.Queries(),
+	})
+	iamSvc := iam.NewService(iamRepo, cfg.MaxPasswordHashes)
+	iamHandler := iam.NewHandler(iamSvc)
+
+	schedulingRepo := scheduling.NewRepository(appStore.Queries())
+	schedulingSvc := scheduling.NewService(schedulingRepo)
+	schedulingHandler := scheduling.NewHandler(schedulingSvc)
+
+	registrationRepo := registration.NewRepository(appStore.Queries(), appStore.DB())
+	registrationSvc := registration.NewService(registrationRepo)
+	registrationHandler := registration.NewHandler(registrationSvc)
+
+	healthHandler := handler.NewHealthHandler(appStore, authStore)
+
+	router := server.NewRouter(server.RouterDeps{
+		Logger:              slog.Default(),
+		LoginRateLimitRPS:   cfg.LoginRateLimitRPS,
+		LoginRateLimitBurst: cfg.LoginRateLimitBurst,
+		Health:              healthHandler,
+		IAM:                 iamHandler,
+		Scheduling:          schedulingHandler,
+		Registration:        registrationHandler,
+	})
 
 	srv := &http.Server{
 		Addr:              cfg.Address,
-		Handler:           server.NewRouter(store),
+		Handler:           router,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      15 * time.Second,
