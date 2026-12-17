@@ -12,12 +12,29 @@ BOOTSTRAP_DATABASE_URL ?= postgres://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@$(POS
 BOOTSTRAP_ADMIN_URL ?= postgres://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@$(POSTGRES_HOST):$(POSTGRES_PORT)/postgres?sslmode=$(POSTGRES_SSLMODE)
 
 # Isolated database defaults for integration and load tests.
-# Override TEST_DB (for example TEST_DB=course_registration_load) or the individual TEST_*_DSN vars
-# to keep benchmark seed IDs isolated from integration test data.
+# Integration tests target TEST_DB (default course_registration_test);
+# load benchmarks target LOAD_DB (default course_registration_load).
 TEST_DB ?= course_registration_test
 TEST_OWNER_DSN ?= postgres://reg_owner:reg_owner@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(TEST_DB)?sslmode=$(POSTGRES_SSLMODE)
 TEST_API_DSN ?= postgres://reg_app:reg_app@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(TEST_DB)?sslmode=$(POSTGRES_SSLMODE)
 TEST_AUTH_DSN ?= postgres://reg_auth:reg_auth@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(TEST_DB)?sslmode=$(POSTGRES_SSLMODE)
+
+LOAD_DB ?= course_registration_load
+ifeq ($(origin TEST_OWNER_DSN),file)
+LOAD_OWNER_DSN ?= postgres://reg_owner:reg_owner@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(LOAD_DB)?sslmode=$(POSTGRES_SSLMODE)
+else
+LOAD_OWNER_DSN ?= $(TEST_OWNER_DSN)
+endif
+ifeq ($(origin TEST_API_DSN),file)
+LOAD_API_DSN ?= postgres://reg_app:reg_app@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(LOAD_DB)?sslmode=$(POSTGRES_SSLMODE)
+else
+LOAD_API_DSN ?= $(TEST_API_DSN)
+endif
+ifeq ($(origin TEST_AUTH_DSN),file)
+LOAD_AUTH_DSN ?= postgres://reg_auth:reg_auth@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(LOAD_DB)?sslmode=$(POSTGRES_SSLMODE)
+else
+LOAD_AUTH_DSN ?= $(TEST_AUTH_DSN)
+endif
 
 .PHONY: run build test test-integration test-load vet fmt tidy db-up db-down db-bootstrap db-test-reset sqlc migrate-up migrate-down migrate-status migrate-create
 
@@ -31,10 +48,10 @@ test:
 	go test ./...
 
 test-integration:
-	TEST_OWNER_DSN="$(TEST_OWNER_DSN)" TEST_API_DSN="$(TEST_API_DSN)" TEST_AUTH_DSN="$(TEST_AUTH_DSN)" go test -tags integration -count=1 ./...
+	DATABASE_URL="$(TEST_API_DSN)" AUTH_DATABASE_URL="$(TEST_AUTH_DSN)" TEST_OWNER_DSN="$(TEST_OWNER_DSN)" TEST_API_DSN="$(TEST_API_DSN)" TEST_AUTH_DSN="$(TEST_AUTH_DSN)" go test -tags integration -count=1 ./...
 
 test-load:
-	TEST_OWNER_DSN="$(TEST_OWNER_DSN)" TEST_API_DSN="$(TEST_API_DSN)" TEST_AUTH_DSN="$(TEST_AUTH_DSN)" go test -tags load -count=1 -v ./internal/server/...
+	TEST_OWNER_DSN="$(LOAD_OWNER_DSN)" TEST_API_DSN="$(LOAD_API_DSN)" TEST_AUTH_DSN="$(LOAD_AUTH_DSN)" go test -tags load -count=1 -v ./internal/server/...
 
 vet:
 	go vet ./...
@@ -56,6 +73,7 @@ db-bootstrap:
 
 db-test-reset:
 	@case "$(TEST_DB)" in ""|*[!a-zA-Z0-9_]*) echo "invalid TEST_DB: $(TEST_DB)" && exit 1;; esac
+	@[ "$(TEST_DB)" != "$(POSTGRES_DB)" ] || (echo "TEST_DB must not equal POSTGRES_DB" && exit 1)
 	psql -v ON_ERROR_STOP=1 "$(BOOTSTRAP_ADMIN_URL)" -c "DROP DATABASE IF EXISTS \"$(TEST_DB)\" WITH (FORCE);"
 	psql -v ON_ERROR_STOP=1 "$(BOOTSTRAP_ADMIN_URL)" -c "CREATE DATABASE \"$(TEST_DB)\";"
 	psql -v ON_ERROR_STOP=1 "postgres://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(TEST_DB)?sslmode=$(POSTGRES_SSLMODE)" -f db/init/01_create_roles.sql

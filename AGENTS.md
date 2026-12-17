@@ -29,7 +29,7 @@ Use this file as the local operating guide for `course-registration-system` (Go 
 Follow `.agents/skills/go-best-practices/SKILL.md` for Go and Gin edits. Keep these project-wide defaults consistent:
 
 - **Packages and files**: lowercase singular packages without underscores (`config`, `handler`, `httpx`, `middleware`, `server`, `iam`, `scheduling`, `registration`; avoid `util`, `common`, `base`). Use lowercase `snake_case.go` filenames (`health.go`, `router.go`, `request_id.go`, `config_test.go`), omitting redundant layer suffixes unless disambiguating multiple files in one package.
-- **Types and interfaces**: CamelCase exported types (`Config`, `SessionDigest`, `HealthHandler`). Name single-method interfaces with `-er` (`DBPinger`, `Querier`), define narrow interfaces at the consumer (`Store` in each module), and return concrete structs from constructors. Define distinct domain ID and unit types (`UserID`, `OfferingID`, `SectionID`, `EnrollmentID`, etc.) instead of bare `int64` or `string` primitives.
+- **Types and interfaces**: CamelCase exported types (`Config`, `SessionDigest`, `HealthHandler`). Name single-method interfaces with `-er` (`DBPinger`), define narrow interfaces at the consumer (`Store` in each module), and return concrete structs from constructors. Define distinct domain ID and unit types (`UserID`, `OfferingID`, `SectionID`, `EnrollmentID`, etc.) instead of bare `int64` or `string` primitives.
 - **Functions, constants, errors**: CamelCase functions starting with a verb (`Load`, `NewRouter`, `DecodeStrictJSON`), with `Is`/`Has`/`Can` prefixes for booleans. Use typed CamelCase constants and `Err...` sentinel errors (`ErrInvalidRequest`, `ErrUnauthorized`, `ErrForbidden`, `ErrNotFound`, `ErrConflict`, `ErrRateLimited`) wrapped with `fmt.Errorf("op: %w", err)`. Keep acronym casing consistent (`HTTP`, `ID`, `URL`, `JSON`, `IAM`, `RPS`).
 - **Response payloads**: use `httpx.ErrorResponse` (`{"code","error"}`) across `NoRoute`, `NoMethod`, middleware, and `httpx.WriteError`; return `receiptResponse` (`turn_no`, `accepted`, `result_code`, `detail`, `enrollment_id`, `policy_code`) on `POST /api/v1/registrations`; reserve `gin.H` for `HealthHandler` (`{"status", "service"}`).
 - **Boundaries and logging**: never pass `*gin.Context` below HTTP handlers. Pass `ctx context.Context` as the first parameter across I/O boundaries. Use explicit request and response DTO structs. Use `log/slog` instead of `fmt.Println` or `log.Printf`.
@@ -61,7 +61,7 @@ Classify Go tests by build tag placed before the `package` clause:
 |---|---|---|---|
 | Unit | `(none)` | Yes (`make test`) | No external services; uses `httptest.NewRecorder()` and pure logic |
 | Integration | `//go:build integration` | No (`make test-integration`) | Isolated test PostgreSQL (`TEST_DB`, default `course_registration_test`) for pools, RBAC, `sqlc` contract, and API workflows |
-| Load | `//go:build load` | No (`make test-load`) | Isolated benchmark PostgreSQL (`TEST_DB=course_registration_load`) freshly populated with `seed.sql` (`TEST_BURST=10000` or `15000`) |
+| Load | `//go:build load` | No (`make test-load`) | Isolated benchmark PostgreSQL (`LOAD_DB`, default `course_registration_load`) freshly populated with `seed.sql` (`TEST_BURST=10000` or `15000`) |
 
 - Keep default `make test` free of external services; never use `t.Skip` plus env vars to soft-isolate database or external tests inside untagged unit tests.
 
@@ -70,8 +70,8 @@ Run from the repository root (`/home/quan/workspace/personal/projects/course-reg
 - `make run` (`go run ./cmd/api`)
 - `make build` (`go build -o bin/api ./cmd/api`)
 - `make test` (`go test ./...`)
-- `make test-integration` (`go test -tags integration -count=1 ./...` against `TEST_*_DSN` and `config.Load()`)
-- `make test-load` (`go test -tags load -count=1 -v ./internal/server/...`)
+- `make test-integration` (`go test -tags integration -count=1 ./...` against isolated `TEST_DB` via `TEST_*_DSN`)
+- `make test-load` (`go test -tags load -count=1 -v ./internal/server/...` against isolated `LOAD_DB`, default `course_registration_load`)
 - `go test -race -count=1 ./...` (required when modifying concurrent code or goroutines)
 - `make vet` (`go vet ./...`)
 - `make fmt` (`gofmt -w cmd internal`)

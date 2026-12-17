@@ -5,6 +5,8 @@ package database
 import (
 	"context"
 	"errors"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +14,22 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 )
+
+const (
+	defaultTestAPIDSN  = "postgres://reg_app:reg_app@localhost:5432/course_registration_test?sslmode=disable"
+	defaultTestAuthDSN = "postgres://reg_auth:reg_auth@localhost:5432/course_registration_test?sslmode=disable"
+)
+
+func resolveTestDSN(t *testing.T, envName, defaultDSN string) string {
+	t.Helper()
+	if val, ok := os.LookupEnv(envName); ok {
+		if strings.TrimSpace(val) == "" {
+			t.Fatalf("%s is set to empty", envName)
+		}
+		return val
+	}
+	return defaultDSN
+}
 
 func assertPgSQLState(t *testing.T, err error, wantCode string) {
 	t.Helper()
@@ -28,6 +46,9 @@ func assertPgSQLState(t *testing.T, err error, wantCode string) {
 }
 
 func TestStoreIntegration(t *testing.T) {
+	t.Setenv("DATABASE_URL", resolveTestDSN(t, "TEST_API_DSN", defaultTestAPIDSN))
+	t.Setenv("AUTH_DATABASE_URL", resolveTestDSN(t, "TEST_AUTH_DSN", defaultTestAuthDSN))
+
 	cfg, err := config.Load()
 	if err != nil {
 		t.Fatalf("load config: %v", err)

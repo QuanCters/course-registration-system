@@ -38,33 +38,6 @@ const (
 	defaultLoadAuthDSN  = "postgres://reg_auth:reg_auth@localhost:5432/course_registration_load?sslmode=disable"
 )
 
-func resolveLoadDSN(t *testing.T, primaryEnv, fallbackEnv, defaultDSN string) string {
-	t.Helper()
-	if val, ok := os.LookupEnv(primaryEnv); ok {
-		if strings.TrimSpace(val) == "" {
-			t.Fatalf("%s is set to empty", primaryEnv)
-		}
-		return val
-	}
-	if val := strings.TrimSpace(os.Getenv(fallbackEnv)); val != "" {
-		return val
-	}
-	return defaultDSN
-}
-
-func openLoadPool(ctx context.Context, t *testing.T, dsn string, maxConns int32) *pgxpool.Pool {
-	t.Helper()
-	pool, err := database.NewPool(ctx, database.PoolConfig{
-		URL:      dsn,
-		MaxConns: maxConns,
-	})
-	if err != nil {
-		t.Fatalf("connect load database: %v", err)
-	}
-	t.Cleanup(pool.Close)
-	return pool
-}
-
 // Run only on an isolated benchmark database freshly populated by seed.sql.
 func TestBurst(t *testing.T) {
 	poolSize := 16
@@ -86,9 +59,9 @@ func TestBurst(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	ownerPool := openLoadPool(ctx, t, resolveLoadDSN(t, "TEST_OWNER_DSN", "MIGRATION_DATABASE_URL", defaultLoadOwnerDSN), 2)
-	appPool := openLoadPool(ctx, t, resolveLoadDSN(t, "TEST_API_DSN", "DATABASE_URL", defaultLoadAPIDSN), int32(poolSize))
-	authPool := openLoadPool(ctx, t, resolveLoadDSN(t, "TEST_AUTH_DSN", "AUTH_DATABASE_URL", defaultLoadAuthDSN), 2)
+	ownerPool := openTestPool(ctx, t, resolveTestDSN(t, "TEST_OWNER_DSN", defaultLoadOwnerDSN), 2)
+	appPool := openTestPool(ctx, t, resolveTestDSN(t, "TEST_API_DSN", defaultLoadAPIDSN), int32(poolSize))
+	authPool := openTestPool(ctx, t, resolveTestDSN(t, "TEST_AUTH_DSN", defaultLoadAuthDSN), 2)
 
 	var ready bool
 	err := ownerPool.QueryRow(ctx, `

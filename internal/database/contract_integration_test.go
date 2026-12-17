@@ -51,26 +51,12 @@ type pgViewColumn struct {
 	notNull bool
 }
 
-func resolveOwnerTestDSN(t *testing.T) string {
-	t.Helper()
-	if val, ok := os.LookupEnv("TEST_OWNER_DSN"); ok {
-		if strings.TrimSpace(val) == "" {
-			t.Fatal("TEST_OWNER_DSN is set to empty")
-		}
-		return val
-	}
-	if val := strings.TrimSpace(os.Getenv("MIGRATION_DATABASE_URL")); val != "" {
-		return val
-	}
-	return defaultTestOwnerDSN
-}
-
 func TestAPIContractMatchesMigrations(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	ownerPool, err := NewPool(ctx, PoolConfig{
-		URL:      resolveOwnerTestDSN(t),
+		URL:      resolveTestDSN(t, "TEST_OWNER_DSN", defaultTestOwnerDSN),
 		MaxConns: 2,
 	})
 	if err != nil {

@@ -63,7 +63,8 @@ Nhấn `Ctrl+C` hoặc gửi `SIGTERM` để tắt server; HTTP server chờ t�
 
 - `MIGRATION_DATABASE_URL`: mặc định `postgres://reg_owner:reg_owner@localhost:5432/course_registration?sslmode=disable` — dùng bởi `make migrate-up`, `make migrate-down`, `make migrate-status` (không bao giờ nạp vào binary API runtime).
 - `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_SSLMODE`, `BOOTSTRAP_DATABASE_URL`, `BOOTSTRAP_ADMIN_URL`: dùng bởi `Makefile` cho `db-bootstrap` và `db-test-reset`.
-- `TEST_DB` (mặc định `course_registration_test`), `TEST_OWNER_DSN`, `TEST_API_DSN`, `TEST_AUTH_DSN`: dùng để cô lập DB integration test và benchmark.
+- `TEST_DB` (mặc định `course_registration_test`), `TEST_OWNER_DSN`, `TEST_API_DSN`, `TEST_AUTH_DSN`: dùng để cô lập DB integration test (mặc định trỏ về `course_registration_test`, không đụng vào DB phát triển `course_registration`).
+- `LOAD_DB` (mặc định `course_registration_load`), `LOAD_OWNER_DSN`, `LOAD_API_DSN`, `LOAD_AUTH_DSN`: dùng để cô lập DB benchmark cho `make test-load`.
 - `TEST_POOL` (mặc định `16`), `TEST_BURST` (`10000` hoặc `15000`): tham số cho `make test-load`.
 
 Nạp biến từ `.env.example` khi phát triển cục bộ (`.env` đã nằm trong `.gitignore`):
@@ -115,24 +116,24 @@ make db-test-reset
 make test-integration
 ```
 
-Lưu ý: `TestStoreIntegration` trong `internal/database/pool_integration_test.go` đọc `DATABASE_URL` và `AUTH_DATABASE_URL` qua `config.Load()`, nên DB mặc định `course_registration` (hoặc DB được trỏ tới bởi hai biến này) cần đã bootstrap và migrate.
+Cả `make test-integration` lẫn `go test -tags integration ./...` đều nhắm tới DB test cô lập (`TEST_DB`, mặc định `course_registration_test`; `TestStoreIntegration` tự ánh xạ `TEST_API_DSN`/`TEST_AUTH_DSN` qua `t.Setenv` trước khi gọi `config.Load()`), không chạm tới DB phát triển `course_registration`. `make db-test-reset` cũng chặn `TEST_DB=$(POSTGRES_DB)` để tránh xóa nhầm DB chính.
 
 ### 3. Load test / Benchmark (DB riêng đã nạp `seed.sql`)
 
-`make test-load` chạy `TestBurst` (`//go:build load`) trên DB benchmark cô lập đã nạp mới `seed.sql` (yêu cầu 50.000 sinh viên, 50.000 enrollment ban đầu, chưa có `audit.registration_receipts`):
+`make test-load` chạy `TestBurst` (`//go:build load`) trên DB benchmark cô lập (`LOAD_DB`, mặc định `course_registration_load`) đã nạp mới `seed.sql` (yêu cầu 50.000 sinh viên, 50.000 enrollment ban đầu, chưa có `audit.registration_receipts`):
 
 ```bash
 # Reset DB benchmark riêng và nạp seed.sql
 TEST_DB=course_registration_load make db-test-reset
 psql -v ON_ERROR_STOP=1 "postgres://reg_owner:reg_owner@localhost:5432/course_registration_load?sslmode=disable" -f /path/to/seed.sql
 
-# Chạy burst 10.000 request đồng thời (spread + hot)
-TEST_DB=course_registration_load TEST_BURST=10000 make test-load
+# Chạy burst 10.000 request đồng thời (spread + hot) trên LOAD_DB=course_registration_load
+TEST_BURST=10000 make test-load
 
 # Trước khi chạy burst 15.000, cần reset & nạp lại seed.sql sạch
 TEST_DB=course_registration_load make db-test-reset
 psql -v ON_ERROR_STOP=1 "postgres://reg_owner:reg_owner@localhost:5432/course_registration_load?sslmode=disable" -f /path/to/seed.sql
-TEST_DB=course_registration_load TEST_BURST=15000 make test-load
+TEST_BURST=15000 make test-load
 ```
 
 ## Lệnh phát triển & Database

@@ -13,7 +13,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -36,40 +35,6 @@ const (
 	defaultIntegrationAPIDSN   = "postgres://reg_app:reg_app@localhost:5432/course_registration_test?sslmode=disable"
 	defaultIntegrationAuthDSN  = "postgres://reg_auth:reg_auth@localhost:5432/course_registration_test?sslmode=disable"
 )
-
-func resolveIntegrationDSN(t *testing.T, primaryEnv, fallbackEnv, defaultDSN string) string {
-	t.Helper()
-	if val, ok := os.LookupEnv(primaryEnv); ok {
-		if strings.TrimSpace(val) == "" {
-			t.Fatalf("%s is set to empty", primaryEnv)
-		}
-		return val
-	}
-	if val := strings.TrimSpace(os.Getenv(fallbackEnv)); val != "" {
-		return val
-	}
-	return defaultDSN
-}
-
-func openIntegrationPool(ctx context.Context, t *testing.T, dsn string, maxConns int32) *pgxpool.Pool {
-	t.Helper()
-	pool, err := database.NewPool(ctx, database.PoolConfig{
-		URL:      dsn,
-		MaxConns: maxConns,
-	})
-	if err != nil {
-		t.Fatalf("connect test database (%s): %v", primaryHostHint(dsn), err)
-	}
-	t.Cleanup(pool.Close)
-	return pool
-}
-
-func primaryHostHint(dsn string) string {
-	if idx := strings.Index(dsn, "@"); idx >= 0 {
-		return dsn[idx+1:]
-	}
-	return dsn
-}
 
 func doJSONRequest(r *gin.Engine, method, path, body, token string) *httptest.ResponseRecorder {
 	var bodyReader io.Reader
@@ -101,9 +66,9 @@ func TestAPIEndToEndIntegration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	ownerPool := openIntegrationPool(ctx, t, resolveIntegrationDSN(t, "TEST_OWNER_DSN", "MIGRATION_DATABASE_URL", defaultIntegrationOwnerDSN), 2)
-	appPool := openIntegrationPool(ctx, t, resolveIntegrationDSN(t, "TEST_API_DSN", "DATABASE_URL", defaultIntegrationAPIDSN), 4)
-	authPool := openIntegrationPool(ctx, t, resolveIntegrationDSN(t, "TEST_AUTH_DSN", "AUTH_DATABASE_URL", defaultIntegrationAuthDSN), 2)
+	ownerPool := openTestPool(ctx, t, resolveTestDSN(t, "TEST_OWNER_DSN", defaultIntegrationOwnerDSN), 2)
+	appPool := openTestPool(ctx, t, resolveTestDSN(t, "TEST_API_DSN", defaultIntegrationAPIDSN), 4)
+	authPool := openTestPool(ctx, t, resolveTestDSN(t, "TEST_AUTH_DSN", defaultIntegrationAuthDSN), 2)
 
 	// Prevent accidentally truncating a benchmark-seeded database.
 	var isBenchmarkSeed bool
@@ -533,12 +498,10 @@ func TestAPIEndToEndIntegration(t *testing.T) {
 	if wCancelSec.Code != http.StatusOK {
 		t.Fatalf("registrar cancel-section status = %d, want 200 (%s)", wCancelSec.Code, wCancelSec.Body.String())
 	}
-	var cancelSecResp struct {
+	type cancelSectionPayload struct {
 		Affected int32 `json:"affected"`
 	}
-	cancelSecResp = decodeJSON[struct {
-		Affected int32 `json:"affected"`
-	}](t, wCancelSec)
+	cancelSecResp := decodeJSON[cancelSectionPayload](t, wCancelSec)
 	if cancelSecResp.Affected != 1 {
 		t.Fatalf("cancel-section affected = %d, want 1", cancelSecResp.Affected)
 	}
