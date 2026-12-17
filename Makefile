@@ -1,6 +1,25 @@
-DATABASE_URL ?= postgres://postgres:postgres@localhost:5432/course_registration?sslmode=disable
+POSTGRES_HOST ?= localhost
+POSTGRES_PORT ?= 5432
+POSTGRES_USER ?= postgres
+POSTGRES_PASSWORD ?= postgres
+POSTGRES_DB ?= course_registration
+POSTGRES_SSLMODE ?= disable
 
-.PHONY: run build test test-integration vet fmt tidy db-up db-down sqlc migrate-up migrate-down migrate-status migrate-create
+DATABASE_URL ?= postgres://reg_app:reg_app@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(POSTGRES_DB)?sslmode=$(POSTGRES_SSLMODE)
+AUTH_DATABASE_URL ?= postgres://reg_auth:reg_auth@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(POSTGRES_DB)?sslmode=$(POSTGRES_SSLMODE)
+MIGRATION_DATABASE_URL ?= postgres://reg_owner:reg_owner@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(POSTGRES_DB)?sslmode=$(POSTGRES_SSLMODE)
+BOOTSTRAP_DATABASE_URL ?= postgres://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(POSTGRES_DB)?sslmode=$(POSTGRES_SSLMODE)
+BOOTSTRAP_ADMIN_URL ?= postgres://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@$(POSTGRES_HOST):$(POSTGRES_PORT)/postgres?sslmode=$(POSTGRES_SSLMODE)
+
+# Isolated database defaults for integration and load tests.
+# Override TEST_DB (for example TEST_DB=course_registration_load) or the individual TEST_*_DSN vars
+# to keep benchmark seed IDs isolated from integration test data.
+TEST_DB ?= course_registration_test
+TEST_OWNER_DSN ?= postgres://reg_owner:reg_owner@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(TEST_DB)?sslmode=$(POSTGRES_SSLMODE)
+TEST_API_DSN ?= postgres://reg_app:reg_app@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(TEST_DB)?sslmode=$(POSTGRES_SSLMODE)
+TEST_AUTH_DSN ?= postgres://reg_auth:reg_auth@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(TEST_DB)?sslmode=$(POSTGRES_SSLMODE)
+
+.PHONY: run build test test-integration test-load vet fmt tidy db-up db-down db-bootstrap db-test-reset sqlc migrate-up migrate-down migrate-status migrate-create
 
 run:
 	go run ./cmd/api
@@ -12,7 +31,10 @@ test:
 	go test ./...
 
 test-integration:
-	go test -tags integration ./...
+	TEST_OWNER_DSN="$(TEST_OWNER_DSN)" TEST_API_DSN="$(TEST_API_DSN)" TEST_AUTH_DSN="$(TEST_AUTH_DSN)" go test -tags integration -count=1 ./...
+
+test-load:
+	TEST_OWNER_DSN="$(TEST_OWNER_DSN)" TEST_API_DSN="$(TEST_API_DSN)" TEST_AUTH_DSN="$(TEST_AUTH_DSN)" go test -tags load -count=1 -v ./internal/server/...
 
 vet:
 	go vet ./...
@@ -29,17 +51,27 @@ db-up:
 db-down:
 	docker compose down
 
+db-bootstrap:
+	psql -v ON_ERROR_STOP=1 "$(BOOTSTRAP_DATABASE_URL)" -f db/init/01_create_roles.sql
+
+db-test-reset:
+	@case "$(TEST_DB)" in ""|*[!a-zA-Z0-9_]*) echo "invalid TEST_DB: $(TEST_DB)" && exit 1;; esac
+	psql -v ON_ERROR_STOP=1 "$(BOOTSTRAP_ADMIN_URL)" -c "DROP DATABASE IF EXISTS \"$(TEST_DB)\" WITH (FORCE);"
+	psql -v ON_ERROR_STOP=1 "$(BOOTSTRAP_ADMIN_URL)" -c "CREATE DATABASE \"$(TEST_DB)\";"
+	psql -v ON_ERROR_STOP=1 "postgres://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(TEST_DB)?sslmode=$(POSTGRES_SSLMODE)" -f db/init/01_create_roles.sql
+	@if ls db/migrations/*.sql >/dev/null 2>&1; then goose -dir db/migrations postgres "$(TEST_OWNER_DSN)" up; fi
+
 sqlc:
 	sqlc generate
 
 migrate-up:
-	goose -dir db/migrations postgres "$(DATABASE_URL)" up
+	goose -dir db/migrations postgres "$(MIGRATION_DATABASE_URL)" up
 
 migrate-down:
-	goose -dir db/migrations postgres "$(DATABASE_URL)" down
+	goose -dir db/migrations postgres "$(MIGRATION_DATABASE_URL)" down
 
 migrate-status:
-	goose -dir db/migrations postgres "$(DATABASE_URL)" status
+	goose -dir db/migrations postgres "$(MIGRATION_DATABASE_URL)" status
 
 migrate-create:
 	@test -n "$(name)" || (echo "usage: make migrate-create name=create_users" && exit 1)
