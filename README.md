@@ -1,95 +1,150 @@
-# Course registration system API
+# Course Registration System API
 
-Backend Go dùng Gin cho hệ thống đăng ký học phần. Bản khởi tạo có HTTP server, API health kiểm tra kết nối PostgreSQL, cấu hình môi trường, `sqlc` và `goose`.
+Backend Go (Gin) tích hợp PostgreSQL 19 cho hệ thống đăng ký học phần. Kiến trúc sử dụng dual database pool tách quyền (`reg_app` cho nghiệp vụ và `reg_auth` riêng cho đăng nhập), schema PostgreSQL gồm 8 schema và 11 hàm `api.*` thực thi kiểm tra phiên, RBAC, sức chứa, điều kiện tiên quyết và trùng lịch nguyên tử trong DB, kết hợp `sqlc` và `pgx` trên các module `iam`, `scheduling`, `registration`.
 
-## Chạy ứng dụng
+## Yêu cầu môi trường
 
-Dự án yêu cầu Go 1.26.12 trở lên (cùng Docker, `sqlc` và `goose` cho phát triển cục bộ). Với `GOTOOLCHAIN=auto`, lệnh `go` tự tải toolchain phù hợp nếu cần.
-Chạy các lệnh sau tại thư mục dự án.
+- Go `1.26.12` trở lên (`GOTOOLCHAIN=auto` tự tải toolchain nếu cần)
+- Docker & Docker Compose (PostgreSQL 19 qua `compose.yaml`)
+- `psql` (PostgreSQL client), `goose` (migration), `sqlc` (sinh mã SQL)
+
+## Khởi tạo và chạy từ đầu
+
+Chạy các lệnh sau tại thư mục gốc của dự án:
 
 ```bash
-make db-up
+make db-up          # Khởi động PostgreSQL 19 (tự chạy db/init/01_create_roles.sql khi tạo volume mới)
+make db-bootstrap   # Tạo idempotent các role reg_owner, reg_app, reg_auth (an toàn khi chạy lại)
+make migrate-up     # Áp dụng migration 00001..00006 lên MIGRATION_DATABASE_URL (reg_owner)
 go mod download
-go run ./cmd/api
+make run            # Hoặc: make build && ./bin/api
 ```
 
-Server mặc định lắng nghe tại cổng `8080`. Mở terminal khác để kiểm tra.
+Server mặc định lắng nghe tại cổng `8080`. Kiểm tra readiness và error mapping từ terminal khác:
 
 ```bash
-curl http://localhost:8080/health
-curl http://localhost:8080/api/v1/health
+curl -sf http://localhost:8080/health
+curl -sf http://localhost:8080/api/v1/health
 ```
 
-Cả hai endpoint trả HTTP `200` với JSON sau.
+Cả hai endpoint trả HTTP `200` khi cả hai pool (`DATABASE_URL` và `AUTH_DATABASE_URL`) sẵn sàng, hoặc `503` nếu một pool mất kết nối:
 
 ```json
 {"service":"course-registration-system","status":"ok"}
 ```
 
-## Đổi cấu hình
+Route không tồn tại trả HTTP `404`:
 
-Truyền biến môi trường khi chạy để đổi cổng hoặc chế độ Gin.
-
-```bash
-PORT=9090 GIN_MODE=release go run ./cmd/api
+```json
+{"code":"route_not_found","error":"route not found"}
 ```
 
-`PORT` mặc định là `8080`, nhận số nguyên từ `1` đến `65535`.
-`GIN_MODE` mặc định là `debug`, nhận `debug`, `release` hoặc `test`.
-`DATABASE_URL` mặc định là `postgres://postgres:postgres@localhost:5432/course_registration?sslmode=disable`, nhận URL `postgres://` hoặc `postgresql://`.
-Ứng dụng thoát với mã lỗi khác `0` nếu cấu hình không hợp lệ, không kết nối được PostgreSQL hoặc cổng đã được sử dụng.
+Nhấn `Ctrl+C` hoặc gửi `SIGTERM` để tắt server; HTTP server chờ tối đa `10s` cho request đang xử lý trước khi đóng cả hai pool kết nối.
 
-Để dùng file cấu hình trong Bash hoặc Zsh, sao chép mẫu rồi nạp biến trước khi chạy.
-Ứng dụng đọc biến môi trường của tiến trình, không tự đọc `.env`.
+## Biến môi trường
+
+Ứng dụng chỉ đọc biến môi trường của tiến trình qua `internal/config/config.go` và không tự nạp file `.env`.
+
+### Biến runtime (`internal/config`)
+
+| Biến | Mặc định | Mô tả |
+|---|---|---|
+| `PORT` | `8080` | Cổng HTTP (`1`–`65535`) |
+| `GIN_MODE` | `debug` | Chế độ Gin: `debug`, `release`, hoặc `test` |
+| `DATABASE_URL` | `postgres://reg_app:reg_app@localhost:5432/course_registration?sslmode=disable` | Pool ứng dụng (`reg_app`) cho toàn bộ nghiệp vụ sau đăng nhập |
+| `AUTH_DATABASE_URL` | `postgres://reg_auth:reg_auth@localhost:5432/course_registration?sslmode=disable` | Pool xác thực (`reg_auth`) chỉ dùng cho `api.login_material` và `api.open_session` |
+| `DB_MAX_CONNS` | `16` | Số kết nối tối đa của pool ứng dụng (`int32 >= 1`) |
+| `AUTH_DB_MAX_CONNS` | `2` | Số kết nối tối đa của pool xác thực (`int32 >= 1`) |
+| `MAX_PASSWORD_HASHES` | `4` | Giới hạn đồng thời tác vụ Argon2id khi login (`int >= 1`) |
+| `LOGIN_RATE_LIMIT_RPS` | `20` | Tốc độ hồi token bucket theo IP cho `/api/v1/login` (`>= 0`; `0` để tắt) |
+| `LOGIN_RATE_LIMIT_BURST` | `40` | Dung lượng burst theo IP cho `/api/v1/login` (`>= 1` khi RPS `> 0`) |
+
+### Biến migration, bootstrap và test (ngoài `internal/config`)
+
+- `MIGRATION_DATABASE_URL`: mặc định `postgres://reg_owner:reg_owner@localhost:5432/course_registration?sslmode=disable` — dùng bởi `make migrate-up`, `make migrate-down`, `make migrate-status` (không bao giờ nạp vào binary API runtime).
+- `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_SSLMODE`, `BOOTSTRAP_DATABASE_URL`, `BOOTSTRAP_ADMIN_URL`: dùng bởi `Makefile` cho `db-bootstrap` và `db-test-reset`.
+- `TEST_DB` (mặc định `course_registration_test`), `TEST_OWNER_DSN`, `TEST_API_DSN`, `TEST_AUTH_DSN`: dùng để cô lập DB integration test và benchmark.
+- `TEST_POOL` (mặc định `16`), `TEST_BURST` (`10000` hoặc `15000`): tham số cho `make test-load`.
+
+Nạp biến từ `.env.example` khi phát triển cục bộ (`.env` đã nằm trong `.gitignore`):
 
 ```bash
 cp .env.example .env
-# Sửa .env theo cấu hình của bạn trước khi chạy các lệnh tiếp theo.
 set -a
 . ./.env
 set +a
-go run ./cmd/api
+make run
 ```
 
-File `.env` chỉ dùng cho máy cá nhân và đã được đưa vào `.gitignore`.
+## Danh sách Endpoints
 
-## Phát triển
+Ngoài `GET /health` và `GET /api/v1/health`, router `/api/v1` (giới hạn kích thước body JSON `8192` bytes qua `middleware.MaxBodySize` và `httpx.DecodeStrictJSON`) cung cấp 10 endpoint sau:
 
-Nếu đã cài Make, dùng các lệnh sau tại thư mục dự án.
+| Method & Path | Xác thực / Quyền | Mô tả |
+|---|---|---|
+| `POST /api/v1/login` | Public (rate-limited theo IP) | Xác thực `{"username","password"}` qua `reg_auth`, trả `{"access_token","expires_at"}` |
+| `POST /api/v1/logout` | Bearer token | Thu hồi phiên hiện tại (`api.logout`), trả `204` |
+| `PUT /api/v1/admin/users/:id/roles/:role` | Bearer token (Admin) | Gán/thu hồi role với `{"enabled": true\|false}` (`api.set_role`), trả `204` |
+| `GET /api/v1/offerings/:id/sections` | Bearer token | Danh sách nhóm lớp / thực hành và chỗ trống (`api.class_options`), trả `200 {"items":[...]}` |
+| `POST /api/v1/registrations` | Bearer token (Student) | Đăng ký hoặc chuyển nhóm `{"section_id","lab_id"?,"existing_id"?}` (`api.request_section`), trả `200` (accepted) hoặc `409` (rejected) cùng receipt JSON |
+| `POST /api/v1/registrations/cancel` | Bearer token (Student) | Hủy đăng ký `{"enrollment_id"}` (`api.cancel_enrollment`), trả `204` |
+| `GET /api/v1/enrollments?semester_id=<id>` | Bearer token (Student) | Danh sách học phần đã đăng ký trong học kỳ (`api.my_enrollments`), trả `200 {"items":[...]}` |
+| `GET /api/v1/registrar/underfilled-sections?semester_id=<id>` | Bearer token (Registrar) | Danh sách lớp dưới sĩ số tối thiểu (`api.underfilled`), trả `200 {"items":[...]}` |
+| `GET /api/v1/registrar/corequisite-reviews?semester_id=<id>` | Bearer token (Registrar) | Danh sách đăng ký cần rà soát song hành (`api.review_corequisites`), trả `200 {"items":[...]}` |
+| `POST /api/v1/registrar/cancel-section` | Bearer token (Registrar) | Hủy lớp dưới sĩ số `{"section_id","reason"}` (`api.cancel_underfilled`), trả `200 {"affected": <int>}` |
+
+Lỗi chuẩn từ handler, middleware và `NoRoute`/`NoMethod` dùng định dạng JSON `{"code":"...","error":"..."}` (`400`, `401`, `403`, `404`, `405`, `409`, `429`, `500`, `504`).
+
+## Kiểm thử và Benchmark
+
+### 1. Unit test & kiểm tra tĩnh
 
 ```bash
-make run              # Chạy API với biến môi trường hiện tại
-make build            # Biên dịch ra bin/api
-make test             # Chạy unit test (không phụ thuộc DB ngoài)
-make test-integration # Chạy integration test với PostgreSQL
-make vet              # Phân tích tĩnh bằng go vet
-make fmt              # Định dạng mã Go
-make tidy             # Cập nhật go.mod và go.sum
-make db-up            # Khởi động PostgreSQL 19 qua Docker Compose
-make db-down          # Dừng PostgreSQL 19
-make sqlc             # Sinh mã Go từ SQL trong db/queries và db/migrations
-make migrate-create name=create_users # Tạo file migration mới bằng goose
-make migrate-up       # Áp dụng migration lên DATABASE_URL
-make migrate-down     # Hoàn tác 1 migration gần nhất
-make migrate-status   # Xem trạng thái migration
+make fmt
+make vet
+make test                 # Unit test (không cần PostgreSQL)
+go test -race -count=1 ./...
 ```
 
-Không có Make, chạy trực tiếp lệnh Go tương ứng trong `Makefile`.
-Để kiểm tra race condition, chạy `go test -race ./...`.
+### 2. Integration test (DB test cô lập)
 
-## Thêm API
+Integration test kiểm tra dual pool & least-privilege RBAC, độ khớp giữa `db/sqlc/00_api_contract.sql` với schema thật, và toàn bộ luồng 10 endpoint:
 
-Đặt handler mới trong `internal/handler`, rồi đăng ký route trong nhóm `/api/v1` tại `internal/server/router.go`.
-Đặt cấu hình bổ sung trong `internal/config/config.go`.
-`cmd/api/main.go` quản lý khởi động, timeout và tắt HTTP server.
+```bash
+make db-test-reset
+make test-integration
+```
 
-Router có middleware ghi log và khôi phục khi handler panic.
-Route không tồn tại trả JSON với HTTP `404`; phương thức không được hỗ trợ trả JSON với HTTP `405`.
-Server không tin cậy header IP do proxy chuyển tiếp. Khi thêm reverse proxy, cấu hình danh sách proxy tin cậy trong router.
+Lưu ý: `TestStoreIntegration` trong `internal/database/pool_integration_test.go` đọc `DATABASE_URL` và `AUTH_DATABASE_URL` qua `config.Load()`, nên DB mặc định `course_registration` (hoặc DB được trỏ tới bởi hai biến này) cần đã bootstrap và migrate.
 
-Nhấn Ctrl+C hoặc gửi SIGTERM để tắt server. Server chờ tối đa 10 giây cho request đang xử lý rồi đóng pool kết nối PostgreSQL.
-Health xác nhận tiến trình HTTP và kết nối tới PostgreSQL thông qua query `Ping` sinh bởi `sqlc`. Khi thêm file migration `.sql` vào `db/migrations/` và query vào `db/queries/`, chạy `make migrate-up` rồi `make sqlc` để cập nhật mã Go trong `internal/database/`.
+### 3. Load test / Benchmark (DB riêng đã nạp `seed.sql`)
 
-## Tài liệu Gin
+`make test-load` chạy `TestBurst` (`//go:build load`) trên DB benchmark cô lập đã nạp mới `seed.sql` (yêu cầu 50.000 sinh viên, 50.000 enrollment ban đầu, chưa có `audit.registration_receipts`):
 
-Mã khởi tạo dùng Gin `v1.12.0`. Xem [tài liệu Gin](https://gin-gonic.com/en/docs/) và [ví dụ graceful shutdown](https://gin-gonic.com/en/docs/examples/graceful-restart-or-stop/).
+```bash
+# Reset DB benchmark riêng và nạp seed.sql
+TEST_DB=course_registration_load make db-test-reset
+psql -v ON_ERROR_STOP=1 "postgres://reg_owner:reg_owner@localhost:5432/course_registration_load?sslmode=disable" -f /path/to/seed.sql
+
+# Chạy burst 10.000 request đồng thời (spread + hot)
+TEST_DB=course_registration_load TEST_BURST=10000 make test-load
+
+# Trước khi chạy burst 15.000, cần reset & nạp lại seed.sql sạch
+TEST_DB=course_registration_load make db-test-reset
+psql -v ON_ERROR_STOP=1 "postgres://reg_owner:reg_owner@localhost:5432/course_registration_load?sslmode=disable" -f /path/to/seed.sql
+TEST_DB=course_registration_load TEST_BURST=15000 make test-load
+```
+
+## Lệnh phát triển & Database
+
+```bash
+make build                              # Biên dịch binary tại bin/api
+make sqlc                               # Sinh mã Go trong internal/database/ từ db/queries/ và db/sqlc/
+make migrate-create name=create_users   # Tạo file migration mới trong db/migrations/
+make migrate-up                         # Chạy migration lên MIGRATION_DATABASE_URL
+make migrate-down                       # Hoàn tác 1 migration gần nhất
+make migrate-status                     # Xem trạng thái migration
+make db-down                            # Dừng container PostgreSQL
+```
+
+> Lưu ý: `db/sqlc/00_api_contract.sql` chỉ là contract phục vụ `sqlc generate`, **không bao giờ** chạy file này lên PostgreSQL thật. Schema chính thức nằm trong `db/migrations/`.
