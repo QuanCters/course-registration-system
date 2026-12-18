@@ -2,7 +2,7 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { createTranslator, translateErrorCode } from "./translator";
-import type { Locale, TranslationContextValue, TranslationParams } from "./types";
+import type { Locale, TranslationContextValue } from "./types";
 
 export type { Locale, TranslationContextValue, TranslationParams } from "./types";
 export { createTranslator, translateErrorCode } from "./translator";
