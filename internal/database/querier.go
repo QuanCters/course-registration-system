@@ -14,6 +14,8 @@ type Querier interface {
 	CancelEnrollment(ctx context.Context, arg CancelEnrollmentParams) error
 	CancelUnderfilled(ctx context.Context, arg CancelUnderfilledParams) (int32, error)
 	ClassOptions(ctx context.Context, arg ClassOptionsParams) ([]SchedulingRegistrationOption, error)
+	CreateUser(ctx context.Context, arg CreateUserParams) (int64, error)
+	LinkUserStudent(ctx context.Context, arg LinkUserStudentParams) error
 	Logout(ctx context.Context, tokenDigest []byte) error
 	OpenSession(ctx context.Context, arg OpenSessionParams) (pgtype.Timestamptz, error)
 	Ping(ctx context.Context) (int32, error)

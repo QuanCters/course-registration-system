@@ -68,8 +68,8 @@ func TestAPIContractMatchesMigrations(t *testing.T) {
 	contract := parseAPIContract(t, contractPath)
 
 	procs := queryAPIProcs(ctx, t, ownerPool)
-	if len(procs) != 11 {
-		t.Fatalf("api.* function count = %d, want 11", len(procs))
+	if len(procs) != 17 {
+		t.Fatalf("api.* function count = %d, want 17", len(procs))
 	}
 
 	for name, proc := range procs {
@@ -84,8 +84,8 @@ func TestAPIContractMatchesMigrations(t *testing.T) {
 		}
 	}
 
-	if len(contract.functions) != 8 {
-		t.Fatalf("parsed sqlc contract function count = %d, want 8", len(contract.functions))
+	if len(contract.functions) != 10 {
+		t.Fatalf("parsed sqlc contract function count = %d, want 10", len(contract.functions))
 	}
 	for name, wantFn := range contract.functions {
 		proc, ok := procs[name]
@@ -155,6 +155,36 @@ func TestAPIContractMatchesMigrations(t *testing.T) {
 			name:       "set_role",
 			args:       "p_digest bytea, p_user bigint, p_role text, p_enabled boolean",
 			returnType: "void",
+		},
+		"create_user": {
+			name:       "create_user",
+			args:       "p_digest bytea, p_username text, p_password_hash text, p_student_id bigint",
+			returnType: "bigint",
+		},
+		"link_user_student": {
+			name:       "link_user_student",
+			args:       "p_digest bytea, p_user_id bigint, p_student_id bigint",
+			returnType: "void",
+		},
+		"me": {
+			name:       "me",
+			args:       "p_digest bytea",
+			returnType: "TABLE(user_id bigint, username text, student_id bigint, student_code text, full_name text, major_code text, major_name text, roles text[], permissions text[])",
+		},
+		"semesters": {
+			name:       "semesters",
+			args:       "p_digest bytea",
+			returnType: "TABLE(semester_id bigint, code text, default_max_credits smallint, min_credits smallint, academic_year_start smallint, term_no smallint, term_type text, week1_monday date, teaching_weeks smallint, effective_credit_limit smallint, active_period_id bigint, active_phase text, active_opens_at timestamp with time zone, active_closes_at timestamp with time zone, can_register boolean, can_switch boolean, can_cancel boolean, periods_json jsonb)",
+		},
+		"offerings": {
+			name:       "offerings",
+			args:       "p_digest bytea, p_semester bigint, p_query text, p_limit integer, p_offset integer",
+			returnType: "TABLE(offering_id bigint, semester_id bigint, course_id bigint, course_code text, course_name text, credits smallint, is_common boolean, section_count integer, available_seats integer, total_count bigint)",
+		},
+		"my_enrollment_details": {
+			name:       "my_enrollment_details",
+			args:       "p_digest bytea, p_semester bigint",
+			returnType: "TABLE(enrollment_id bigint, offering_id bigint, course_id bigint, course_code text, course_name text, section_id bigint, section_code text, lab_id bigint, lab_code text, credits smallint, status text)",
 		},
 	}
 

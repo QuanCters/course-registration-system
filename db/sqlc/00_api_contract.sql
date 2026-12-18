@@ -91,3 +91,13 @@ CREATE FUNCTION api.set_role(p_digest bytea, p_user bigint, p_role text, p_enabl
 RETURNS void
 LANGUAGE sql
 AS $$ SELECT NULL::void $$;
+
+CREATE FUNCTION api.create_user(p_digest bytea, p_username text, p_password_hash text, p_student_id bigint)
+RETURNS bigint
+LANGUAGE sql
+AS $$ SELECT 0::bigint $$;
+
+CREATE FUNCTION api.link_user_student(p_digest bytea, p_user_id bigint, p_student_id bigint)
+RETURNS void
+LANGUAGE sql
+AS $$ SELECT NULL::void $$;

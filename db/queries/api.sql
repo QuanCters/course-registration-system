@@ -84,3 +84,18 @@ SELECT api.set_role(
     sqlc.arg(role_code)::text,
     sqlc.arg(enabled)::boolean
 );
+
+-- name: CreateUser :one
+SELECT api.create_user(
+    sqlc.arg(token_digest)::bytea,
+    sqlc.arg(username)::text,
+    sqlc.arg(password_hash)::text,
+    sqlc.narg(student_id)::bigint
+) AS user_id;
+
+-- name: LinkUserStudent :exec
+SELECT api.link_user_student(
+    sqlc.arg(token_digest)::bytea,
+    sqlc.arg(user_id)::bigint,
+    sqlc.narg(student_id)::bigint
+);

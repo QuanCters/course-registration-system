@@ -107,6 +107,53 @@ func (q *Queries) ClassOptions(ctx context.Context, arg ClassOptionsParams) ([]S
 	return items, nil
 }
 
+const createUser = `-- name: CreateUser :one
+SELECT api.create_user(
+    $1::bytea,
+    $2::text,
+    $3::text,
+    $4::bigint
+) AS user_id
+`
+
+type CreateUserParams struct {
+	TokenDigest  []byte
+	Username     string
+	PasswordHash string
+	StudentID    *int64
+}
+
+func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (int64, error) {
+	row := q.db.QueryRow(ctx, createUser,
+		arg.TokenDigest,
+		arg.Username,
+		arg.PasswordHash,
+		arg.StudentID,
+	)
+	var user_id int64
+	err := row.Scan(&user_id)
+	return user_id, err
+}
+
+const linkUserStudent = `-- name: LinkUserStudent :exec
+SELECT api.link_user_student(
+    $1::bytea,
+    $2::bigint,
+    $3::bigint
+)
+`
+
+type LinkUserStudentParams struct {
+	TokenDigest []byte
+	UserID      int64
+	StudentID   *int64
+}
+
+func (q *Queries) LinkUserStudent(ctx context.Context, arg LinkUserStudentParams) error {
+	_, err := q.db.Exec(ctx, linkUserStudent, arg.TokenDigest, arg.UserID, arg.StudentID)
+	return err
+}
+
 const logout = `-- name: Logout :exec
 SELECT api.logout($1::bytea)
 `

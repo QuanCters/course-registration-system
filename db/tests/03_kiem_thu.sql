@@ -23,15 +23,15 @@ BEGIN
             'audit.registration_receipts', 'audit.enrollment_history'
         ]) q(name) WHERE to_regclass(q.name) IS NULL
     ), 'Sai vị trí bảng';
-    ASSERT (SELECT count(*) = 11 AND bool_and(p.prosecdef AND
+    ASSERT (SELECT count(*) = 17 AND bool_and(p.prosecdef AND
                coalesce(p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp'],false))
         FROM pg_proc p WHERE p.pronamespace='api'::regnamespace AND p.prokind='f'),
-        'Kiểm tra 11 hàm dịch vụ và search_path';
+        'Kiểm tra 17 hàm dịch vụ và search_path';
     ASSERT NOT EXISTS (
         SELECT FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
         WHERE p.pronamespace='api'::regnamespace AND a.grantee=0 AND a.privilege_type='EXECUTE'
     ), 'PUBLIC có quyền gọi API';
-    RAISE NOTICE 'Đạt | 8 schema, 35 bảng, 11 hàm API và quyền thực thi';
+    RAISE NOTICE 'Đạt | 8 schema, 35 bảng, 17 hàm API và quyền thực thi';
 END $domains$;
 
 DO $test$
@@ -1016,5 +1016,162 @@ BEGIN
     EXCEPTION WHEN SQLSTATE '28000' THEN NULL; END;
     RAISE NOTICE 'Đạt | Thu hồi phiên khi đăng xuất hoặc khóa tài khoản';
 END $scale$;
+
+DO $m1_api$
+DECLARE
+    f bigint; m bigint; k bigint;
+    s1 bigint; s2 bigint;
+    admin_uid bigint; admin_tok bytea := decode('0101010101010101010101010101010101010101010101010101010101010101','hex');
+    stu_uid bigint; stu_tok bytea := decode('0202020202020202020202020202020202020202020202020202020202020202','hex');
+    stu_tok2 bytea := decode('0303030303030303030303030303030303030303030303030303030303030303','hex');
+    stu_tok3 bytea := decode('0404040404040404040404040404040404040404040404040404040404040404','hex');
+    sem_open bigint; sem_closed bigint;
+    c_ltth bigint; c_pct bigint; c_under bigint;
+    o_ltth bigint; o_pct bigint; o_under bigint;
+    sec_ltth bigint; lab1 bigint; lab2 bigint; sec_pct bigint; sec_under bigint;
+    me_rec record; sem_rec record; off_rec record; en_rec record;
+    cnt integer;
+BEGIN
+    INSERT INTO academic.faculties(code, name) VALUES ('M1F', 'Khoa M1') RETURNING id INTO f;
+    INSERT INTO academic.majors(faculty_id, code, name) VALUES (f, 'M1M', 'Ngành M1') RETURNING id INTO m;
+    INSERT INTO academic.cohorts(code, admission_year) VALUES ('M1K', 2025) RETURNING id INTO k;
+    INSERT INTO academic.students(student_code, full_name, cohort_id, major_id)
+        VALUES ('M1SV1', 'Sinh viên M1 1', k, m) RETURNING id INTO s1;
+    INSERT INTO academic.students(student_code, full_name, cohort_id, major_id)
+        VALUES ('M1SV2', 'Sinh viên M1 2', k, m) RETURNING id INTO s2;
+
+    INSERT INTO iam.users(username, password_hash)
+        VALUES ('m1_admin', '$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHRzYWx0$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')
+        RETURNING id INTO admin_uid;
+    INSERT INTO iam.user_roles(user_id, role_code) VALUES (admin_uid, 'admin');
+    PERFORM api.open_session(admin_uid, 1, admin_tok);
+
+    -- 1. api.create_user & RBAC / validation / conflict checks
+    stu_uid := api.create_user(admin_tok, '  m1_sv1 ', '$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHRzYWx0$bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', s1);
+    PERFORM api.set_role(admin_tok, stu_uid, 'student', true);
+    PERFORM api.open_session(stu_uid, 1, stu_tok);
+
+    -- Non-admin student cannot create users
+    BEGIN
+        PERFORM api.create_user(stu_tok, 'illegal_user', '$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHRzYWx0$ccccccccccccccccccccccccccccccccccccccccccc', NULL);
+        RAISE EXCEPTION 'Sinh viên không được phép tạo tài khoản';
+    EXCEPTION WHEN SQLSTATE '42501' THEN NULL; END;
+
+    -- Blank username or invalid hash -> 22004
+    BEGIN
+        PERFORM api.create_user(admin_tok, '   ', '$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHRzYWx0$ccccccccccccccccccccccccccccccccccccccccccc', NULL);
+        RAISE EXCEPTION 'Username rỗng phải lỗi 22004';
+    EXCEPTION WHEN SQLSTATE '22004' THEN NULL; END;
+    BEGIN
+        PERFORM api.create_user(admin_tok, 'badhash_user', 'plain-password', NULL);
+        RAISE EXCEPTION 'Password không phải Argon2id phải lỗi 22004';
+    EXCEPTION WHEN SQLSTATE '22004' THEN NULL; END;
+
+    -- Missing student_id -> 23503; case-insensitive duplicate username or duplicate student_id -> 23505
+    BEGIN
+        PERFORM api.create_user(admin_tok, 'missing_stu_user', '$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHRzYWx0$ccccccccccccccccccccccccccccccccccccccccccc', 99999999);
+        RAISE EXCEPTION 'Thiếu student_id phải lỗi 23503';
+    EXCEPTION WHEN SQLSTATE '23503' THEN NULL; END;
+    BEGIN
+        PERFORM api.create_user(admin_tok, 'M1_SV1', '$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHRzYWx0$ccccccccccccccccccccccccccccccccccccccccccc', NULL);
+        RAISE EXCEPTION 'Trùng username không phân biệt hoa thường phải lỗi 23505';
+    EXCEPTION WHEN SQLSTATE '23505' THEN NULL; END;
+    BEGIN
+        PERFORM api.create_user(admin_tok, 'm1_dup_stu', '$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHRzYWx0$ccccccccccccccccccccccccccccccccccccccccccc', s1);
+        RAISE EXCEPTION 'Trùng student_id phải lỗi 23505';
+    EXCEPTION WHEN SQLSTATE '23505' THEN NULL; END;
+
+    -- 2. api.me for admin vs student
+    SELECT * INTO STRICT me_rec FROM api.me(admin_tok);
+    ASSERT me_rec.user_id = admin_uid AND me_rec.student_id IS NULL AND me_rec.roles = ARRAY['admin'] AND 'users.manage' = ANY(me_rec.permissions);
+    SELECT * INTO STRICT me_rec FROM api.me(stu_tok);
+    ASSERT me_rec.user_id = stu_uid AND me_rec.student_id = s1 AND me_rec.student_code = 'M1SV1' AND me_rec.major_code = 'M1M' AND 'student' = ANY(me_rec.roles);
+
+    -- 3. api.link_user_student bumps auth_version and invalidates old token; NULL unlinks
+    BEGIN
+        PERFORM api.link_user_student(admin_tok, 99999999, s2);
+        RAISE EXCEPTION 'User không tồn tại phải lỗi P0002';
+    EXCEPTION WHEN SQLSTATE 'P0002' THEN NULL; END;
+    BEGIN
+        PERFORM api.link_user_student(admin_tok, stu_uid, 99999999);
+        RAISE EXCEPTION 'Student không tồn tại phải lỗi 23503';
+    EXCEPTION WHEN SQLSTATE '23503' THEN NULL; END;
+
+    PERFORM api.link_user_student(admin_tok, stu_uid, s2);
+    BEGIN
+        PERFORM api.me(stu_tok);
+        RAISE EXCEPTION 'Token cũ còn hiệu lực sau khi đổi student_id';
+    EXCEPTION WHEN SQLSTATE '28000' THEN NULL; END;
+    PERFORM api.open_session(stu_uid, (SELECT auth_version FROM iam.users WHERE id = stu_uid), stu_tok2);
+    SELECT * INTO STRICT me_rec FROM api.me(stu_tok2);
+    ASSERT me_rec.student_id = s2 AND me_rec.student_code = 'M1SV2';
+    PERFORM api.link_user_student(admin_tok, stu_uid, NULL);
+    PERFORM api.link_user_student(admin_tok, stu_uid, s1);
+    PERFORM api.open_session(stu_uid, (SELECT auth_version FROM iam.users WHERE id = stu_uid), stu_tok3);
+    stu_tok := stu_tok3;
+
+    -- 4. api.semesters, api.offerings (LIKE escape, non-double-counted seats, empty page total), api.my_enrollment_details
+    INSERT INTO scheduling.semesters(code, default_max_credits) VALUES ('M1-OPEN', 21) RETURNING id INTO sem_open;
+    INSERT INTO scheduling.semesters(code, default_max_credits) VALUES ('M1-CLOSED', 18) RETURNING id INTO sem_closed;
+    UPDATE registration.registration_periods SET opens_at = clock_timestamp() - interval '1 hour', closes_at = clock_timestamp() + interval '1 hour'
+        WHERE semester_id = sem_open AND phase = 'official';
+
+    SELECT * INTO STRICT sem_rec FROM api.semesters(stu_tok) WHERE semester_id = sem_open;
+    ASSERT sem_rec.active_phase = 'official' AND sem_rec.can_register AND sem_rec.can_switch AND sem_rec.can_cancel AND sem_rec.effective_credit_limit = 21;
+    ASSERT jsonb_array_length(sem_rec.periods_json) = 3;
+
+    INSERT INTO catalog.courses(code, name, credits, is_common) VALUES ('M1-LTTH', 'Môn LT-TH', 4, true) RETURNING id INTO c_ltth;
+    INSERT INTO catalog.courses(code, name, credits, is_common) VALUES ('M1-100%_ESC', 'Môn 100% thực_tế', 3, true) RETURNING id INTO c_pct;
+    INSERT INTO catalog.courses(code, name, credits, is_common) VALUES ('M1-CANC', 'Môn hủy lớp', 2, true) RETURNING id INTO c_under;
+    INSERT INTO scheduling.course_offerings(course_id, semester_id) VALUES (c_ltth, sem_open) RETURNING id INTO o_ltth;
+    INSERT INTO scheduling.course_offerings(course_id, semester_id) VALUES (c_pct, sem_open) RETURNING id INTO o_pct;
+    INSERT INTO scheduling.course_offerings(course_id, semester_id) VALUES (c_under, sem_open) RETURNING id INTO o_under;
+
+    -- LT capacity = 2, TH1 = 2, TH2 = 2 => available_seats must be 2 (not 4!)
+    INSERT INTO scheduling.sections(offering_id, code, capacity, has_lab) VALUES (o_ltth, 'L1', 2, true) RETURNING id INTO sec_ltth;
+    INSERT INTO scheduling.lab_sections(section_id, code, capacity) VALUES (sec_ltth, 'TH1', 2) RETURNING id INTO lab1;
+    INSERT INTO scheduling.lab_sections(section_id, code, capacity) VALUES (sec_ltth, 'TH2', 2) RETURNING id INTO lab2;
+    INSERT INTO scheduling.sections(offering_id, code, capacity, has_lab) VALUES (o_pct, 'L1', 5, false) RETURNING id INTO sec_pct;
+    INSERT INTO scheduling.sections(offering_id, code, capacity, has_lab, min_enrollment) VALUES (o_under, 'L1', 10, false, 5) RETURNING id INTO sec_under;
+
+    SELECT * INTO STRICT off_rec FROM api.offerings(stu_tok, sem_open, '100%_esc', 20, 0);
+    ASSERT off_rec.offering_id = o_pct AND off_rec.total_count = 1;
+    -- '%' literal must only match course containing '%'
+    SELECT count(*) INTO cnt FROM api.offerings(stu_tok, sem_open, '%', 20, 0) WHERE offering_id IS NOT NULL;
+    ASSERT cnt = 1;
+    -- Non-double-counted LT-TH available_seats = 2
+    SELECT * INTO STRICT off_rec FROM api.offerings(stu_tok, sem_open, 'M1-LTTH', 20, 0);
+    ASSERT off_rec.available_seats = 2 AND off_rec.section_count = 1;
+    -- Empty out-of-range page still returns accurate total_count = 3
+    SELECT * INTO STRICT off_rec FROM api.offerings(stu_tok, sem_open, '', 20, 100);
+    ASSERT off_rec.offering_id IS NULL AND off_rec.total_count = 3;
+    -- Missing semester raises P0002
+    BEGIN
+        PERFORM * FROM api.offerings(stu_tok, 99999999, '', 20, 0);
+        RAISE EXCEPTION 'Học kỳ không tồn tại phải lỗi P0002';
+    EXCEPTION WHEN SQLSTATE 'P0002' THEN NULL; END;
+
+    -- 5. api.my_enrollment_details including school-cancelled row and null student_id rejection
+    PERFORM api.request_section(stu_tok, sec_ltth, lab1);
+    PERFORM api.request_section(stu_tok, sec_under, NULL);
+    INSERT INTO iam.user_roles(user_id, role_code) VALUES (admin_uid, 'registrar');
+    PERFORM api.cancel_underfilled(admin_tok, sec_under, 'Thiếu sĩ số M1');
+
+    SELECT count(*) INTO cnt FROM api.my_enrollment_details(stu_tok, sem_open);
+    ASSERT cnt = 2;
+    SELECT * INTO STRICT en_rec FROM api.my_enrollment_details(stu_tok, sem_open) WHERE offering_id = o_ltth;
+    ASSERT en_rec.course_code = 'M1-LTTH' AND en_rec.section_code = 'L1' AND en_rec.lab_code = 'TH1' AND en_rec.status = 'active';
+    SELECT * INTO STRICT en_rec FROM api.my_enrollment_details(stu_tok, sem_open) WHERE offering_id = o_under;
+    ASSERT en_rec.course_code = 'M1-CANC' AND en_rec.section_code = 'L1' AND en_rec.lab_code IS NULL AND en_rec.status = 'cancelled';
+
+    -- Staff without student_id cannot call api.my_enrollment_details
+    INSERT INTO iam.user_roles(user_id, role_code) VALUES (admin_uid, 'student');
+    BEGIN
+        PERFORM * FROM api.my_enrollment_details(admin_tok, sem_open);
+        RAISE EXCEPTION 'Tài khoản không có student_id không được gọi my_enrollment_details';
+    EXCEPTION WHEN SQLSTATE '42501' THEN NULL; END;
+
+    RAISE NOTICE 'Đạt | M1 IAM provisioning, discovery APIs, LIKE escaping, seat count và enrollment details';
+END $m1_api$;
 
 ROLLBACK;
