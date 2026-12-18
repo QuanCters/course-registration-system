@@ -36,7 +36,7 @@ define guard_isolated_db
 	done
 endef
 
-.PHONY: run build test test-race test-compile-all test-sql test-integration test-load vet fmt fmt-check docs-check check tidy db-up db-down db-bootstrap db-test-reset db-test-migrate db-test-roundtrip db-load-reset db-load-migrate db-load-seed sqlc migrate-up migrate-down migrate-status migrate-create
+.PHONY: run build test test-race test-compile-all test-sql test-integration test-load vet fmt fmt-check docs-check check tidy db-up db-down db-bootstrap db-dev-seed db-test-reset db-test-migrate db-test-roundtrip db-load-reset db-load-migrate db-load-seed sqlc migrate-up migrate-down migrate-status migrate-create
 
 run:
 	go run ./cmd/api
@@ -95,6 +95,13 @@ db-down:
 
 db-bootstrap:
 	psql -v ON_ERROR_STOP=1 "$(BOOTSTRAP_DATABASE_URL)" -f db/init/01_create_roles.sql
+
+db-dev-seed:
+	@dsn_db="$$(printf '%s' "$(MIGRATION_DATABASE_URL)" | sed -nE 's|^postgres(ql)?://[^/]*/([^?]+).*|\2|p')"; \
+	if [ -z "$$dsn_db" ] || [ "$$dsn_db" = "$(TEST_DB)" ] || [ "$$dsn_db" = "$(LOAD_DB)" ]; then \
+		echo "db-dev-seed refuses to target '$${dsn_db:-<empty>}'" && exit 1; \
+	fi
+	MIGRATION_DATABASE_URL="$(MIGRATION_DATABASE_URL)" go run ./cmd/manage seed-dev
 
 db-test-reset:
 	$(call guard_isolated_db,$(TEST_DB),TEST_DB,$(LOAD_DB),LOAD_DB,$(TEST_OWNER_DSN),TEST_OWNER_DSN)
