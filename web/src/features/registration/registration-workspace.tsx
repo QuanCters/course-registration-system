@@ -5,13 +5,14 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { AppHeader } from "@/components/layout/app-header";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { EnrollmentList } from "@/features/enrollments/enrollment-list";
 import { OfferingList } from "@/features/offerings/offering-list";
 import { SectionPicker } from "@/features/offerings/section-picker";
 import { ReceiptBanner } from "@/features/registration/receipt-banner";
 import { SyncRecoveryBanner } from "@/features/registration/sync-recovery-banner";
-import type { ApiClient } from "@/lib/api/client";
+import { ApiClientError, type ApiClient } from "@/lib/api/client";
 import { useTranslation } from "@/lib/i18n";
 import {
   resyncRegistrationState,
@@ -32,7 +33,7 @@ export function RegistrationWorkspace({
 }: {
   client?: ApiClient;
 }): React.JSX.Element {
-  const { t } = useTranslation();
+  const { t, translateError } = useTranslation();
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -55,6 +56,7 @@ export function RegistrationWorkspace({
 
   const meQuery = useMeQuery(clientOverride);
   const semestersQuery = useSemestersQuery(clientOverride);
+  const hasStudentProfile = Boolean(meQuery.data?.student_id);
 
   const activeSemester = useMemo(() => {
     const items = semestersQuery.data?.items ?? [];
@@ -74,7 +76,11 @@ export function RegistrationWorkspace({
     clientOverride,
   );
   const sectionsQuery = useSectionsQuery(selectedOfferingId, clientOverride);
-  const enrollmentsQuery = useEnrollmentDetailsQuery(effectiveSemesterId, clientOverride);
+  const enrollmentsQuery = useEnrollmentDetailsQuery(
+    effectiveSemesterId,
+    hasStudentProfile,
+    clientOverride,
+  );
 
   const requestMutation = useRequestSectionMutation(
     effectiveSemesterId,
@@ -135,13 +141,45 @@ export function RegistrationWorkspace({
   }
 
   const isBusy = requestMutation.isPending || cancelMutation.isPending;
-  const hasStudentProfile = Boolean(meQuery.data?.student_id);
+
+  function formatQueryError(err: unknown): string | null {
+    if (!err) return null;
+    if (err instanceof ApiClientError) {
+      return translateError(err.code, err.detail);
+    }
+    return translateError("bad_gateway", "Request failed");
+  }
+
+  const bootstrapError = meQuery.isError
+    ? formatQueryError(meQuery.error)
+    : semestersQuery.isError
+      ? formatQueryError(semestersQuery.error)
+      : null;
 
   return (
     <div className="min-h-screen bg-slate-50">
       <AppHeader me={meQuery.data ?? null} client={clientOverride} />
 
       <main className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-6">
+        {bootstrapError && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900"
+          >
+            <span>{bootstrapError}</span>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                void meQuery.refetch();
+                void semestersQuery.refetch();
+              }}
+            >
+              {t("common.actions.retry")}
+            </Button>
+          </div>
+        )}
+
         {meQuery.data && !meQuery.data.student_id && (
           <div
             role="alert"
@@ -220,6 +258,10 @@ export function RegistrationWorkspace({
               total={totalOfferings}
               onPageChange={handlePageChange}
               isLoading={offeringsQuery.isLoading || semestersQuery.isLoading}
+              error={offeringsQuery.isError ? formatQueryError(offeringsQuery.error) : null}
+              onRetry={() => {
+                void offeringsQuery.refetch();
+              }}
             />
           </div>
 
@@ -230,7 +272,12 @@ export function RegistrationWorkspace({
               activeEnrollment={activeEnrollmentForSelectedOffering}
               activePeriod={activePeriod}
               hasStudentProfile={hasStudentProfile}
+              enrollmentsUnavailable={enrollmentsQuery.isError}
               isLoading={sectionsQuery.isLoading}
+              error={sectionsQuery.isError ? formatQueryError(sectionsQuery.error) : null}
+              onRetry={() => {
+                void sectionsQuery.refetch();
+              }}
               isSubmitting={isBusy}
               syncRecoveryStatus={syncRecoveryStatus}
               onSubmitOption={({ sectionId, labId, existingId }) => {
@@ -247,6 +294,11 @@ export function RegistrationWorkspace({
               creditLimit={activeSemester?.effective_credit_limit ?? 0}
               activePeriod={activePeriod}
               isBusy={isBusy}
+              isLoading={enrollmentsQuery.isLoading}
+              error={enrollmentsQuery.isError ? formatQueryError(enrollmentsQuery.error) : null}
+              onRetry={() => {
+                void enrollmentsQuery.refetch();
+              }}
               syncRecoveryStatus={syncRecoveryStatus}
               onSelectOffering={(offeringId) => setSelectedOfferingId(offeringId)}
               onCancelEnrollment={(enrollmentId) => {

@@ -110,12 +110,16 @@ export function useSectionsQuery(offeringId: number | null, clientOverride?: Api
   });
 }
 
-export function useEnrollmentDetailsQuery(semesterId: number | null, clientOverride?: ApiClient) {
+export function useEnrollmentDetailsQuery(
+  semesterId: number | null,
+  enabled = true,
+  clientOverride?: ApiClient,
+) {
   const client = useApiClient(clientOverride);
   return useQuery({
     queryKey: queryKeys.enrollmentDetails(semesterId ?? 0),
     queryFn: () => client.getEnrollmentDetails(semesterId as number),
-    enabled: semesterId !== null && semesterId > 0,
+    enabled: enabled && semesterId !== null && semesterId > 0,
   });
 }
 
@@ -132,6 +136,7 @@ export function useRequestSectionMutation(
     mutationFn: (body: RegistrationRequest) => client.requestSection(body),
     onMutate: () => {
       const store = useRegistrationUIStore.getState();
+      store.setLastReceipt(null);
       store.setLastError(null);
     },
     onSuccess: async (receipt) => {
@@ -154,6 +159,7 @@ export function useRequestSectionMutation(
           store.setLastReceipt(error.receipt);
           store.setLastError(null);
           if (semesterId !== null) {
+            await queryClient.invalidateQueries({ queryKey: queryKeys.enrollmentDetails(semesterId) });
             await queryClient.invalidateQueries({ queryKey: queryKeys.offeringsBySemester(semesterId) });
           }
           if (offeringId !== null) {
@@ -166,6 +172,15 @@ export function useRequestSectionMutation(
           return;
         }
         store.setLastError({ code: error.code, detail: error.detail });
+        if (error.status === 409) {
+          if (semesterId !== null) {
+            await queryClient.invalidateQueries({ queryKey: queryKeys.enrollmentDetails(semesterId) });
+            await queryClient.invalidateQueries({ queryKey: queryKeys.offeringsBySemester(semesterId) });
+          }
+          if (offeringId !== null) {
+            await queryClient.invalidateQueries({ queryKey: queryKeys.sections(offeringId) });
+          }
+        }
         return;
       }
       await resyncRegistrationState(queryClient, semesterId, offeringId);
@@ -185,7 +200,9 @@ export function useCancelEnrollmentMutation(
     retry: false,
     mutationFn: (body: CancelRegistrationRequest) => client.cancelEnrollment(body),
     onMutate: () => {
-      useRegistrationUIStore.getState().setLastError(null);
+      const store = useRegistrationUIStore.getState();
+      store.setLastReceipt(null);
+      store.setLastError(null);
     },
     onSuccess: async () => {
       const store = useRegistrationUIStore.getState();

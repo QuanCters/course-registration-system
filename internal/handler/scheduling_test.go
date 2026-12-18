@@ -543,4 +543,15 @@ func TestListSemesterOfferings(t *testing.T) {
 			t.Fatalf("status=%d, want 404", rec404.Code)
 		}
 	})
+
+	t.Run("rejects pagination offset overflow above int32 max", func(t *testing.T) {
+		r := newSchedulingTestRouter(NewSchedulingHandler(service.NewSchedulingService(dao.NewSchedulingDAO(&fakeQuerier{}, &fakeDBTX{}))))
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/semesters/1/offerings?page=21474838&page_size=100", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status=%d, want 400 (body=%s)", rec.Code, rec.Body.String())
+		}
+	})
 }

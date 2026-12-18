@@ -15,10 +15,23 @@ function parseOrigin(raw: string | null): string | null {
   }
 }
 
-function resolveExpectedOrigin(
+function resolveExpectedOrigins(
   req: Request,
   env: Record<string, string | undefined>,
-): string | null {
+): string[] {
+  const configuredRaw = env.APP_ORIGIN?.trim();
+  if (configuredRaw) {
+    const allowed: string[] = [];
+    for (const part of configuredRaw.split(",")) {
+      const origin = parseOrigin(part.trim());
+      if (origin) {
+        allowed.push(origin);
+      }
+    }
+    // Fail closed if APP_ORIGIN was explicitly set: never fall back to forwarded headers.
+    return allowed;
+  }
+
   if (env.BFF_TRUST_PROXY === "true") {
     const forwardedHost = req.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
     if (forwardedHost) {
@@ -26,17 +39,13 @@ function resolveExpectedOrigin(
       const proto = rawProto === "http" || rawProto === "https" ? rawProto : "https";
       const fromProxy = parseOrigin(`${proto}://${forwardedHost}`);
       if (fromProxy) {
-        return fromProxy;
+        return [fromProxy];
       }
     }
   }
-  if (env.APP_ORIGIN) {
-    const configured = parseOrigin(env.APP_ORIGIN);
-    if (configured) {
-      return configured;
-    }
-  }
-  return parseOrigin(req.url);
+
+  const reqOrigin = parseOrigin(req.url);
+  return reqOrigin ? [reqOrigin] : [];
 }
 
 export function verifyMutationCsrf(
@@ -52,8 +61,8 @@ export function verifyMutationCsrf(
     return { ok: false, reason: "missing_csrf_header" };
   }
 
-  const expectedOrigin = resolveExpectedOrigin(req, env);
-  if (!expectedOrigin) {
+  const expectedOrigins = resolveExpectedOrigins(req, env);
+  if (expectedOrigins.length === 0) {
     return { ok: false, reason: "invalid_expected_origin" };
   }
 
@@ -62,7 +71,7 @@ export function verifyMutationCsrf(
     ? parseOrigin(originHeader)
     : parseOrigin(req.headers.get("referer"));
 
-  if (!requestOrigin || requestOrigin !== expectedOrigin) {
+  if (!requestOrigin || !expectedOrigins.includes(requestOrigin)) {
     return { ok: false, reason: "origin_mismatch" };
   }
 

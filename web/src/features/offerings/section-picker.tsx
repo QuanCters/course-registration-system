@@ -17,7 +17,10 @@ export function SectionPicker({
   activeEnrollment,
   activePeriod,
   hasStudentProfile,
+  enrollmentsUnavailable = false,
   isLoading,
+  error,
+  onRetry,
   isSubmitting,
   syncRecoveryStatus,
   onSubmitOption,
@@ -27,7 +30,10 @@ export function SectionPicker({
   activeEnrollment: EnrollmentDetailItem | null;
   activePeriod: SemesterPeriod | null;
   hasStudentProfile: boolean;
+  enrollmentsUnavailable?: boolean;
   isLoading: boolean;
+  error?: string | null;
+  onRetry?: () => void;
   isSubmitting: boolean;
   syncRecoveryStatus: SyncRecoveryStatus;
   onSubmitOption: (params: {
@@ -55,6 +61,15 @@ export function SectionPicker({
         <p className="py-8 text-center text-sm text-slate-500">
           {t("registration.sections.selectPrompt")}
         </p>
+      ) : error ? (
+        <div role="alert" className="mt-4 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">
+          <p>{error}</p>
+          {onRetry && (
+            <Button size="sm" variant="secondary" className="mt-2" onClick={onRetry}>
+              {t("common.actions.retry")}
+            </Button>
+          )}
+        </div>
       ) : isLoading ? (
         <p className="py-8 text-center text-sm text-slate-500">{t("common.states.loading")}</p>
       ) : sections.length === 0 ? (
@@ -67,7 +82,12 @@ export function SectionPicker({
               opt.section_id === activeEnrollment.section_id &&
               (opt.lab_id ?? null) === (activeEnrollment.lab_id ?? null);
             const disabled =
-              isCurrent || !hasStudentProfile || !periodAllowed || isSubmitting || syncLocked;
+              isCurrent ||
+              !hasStudentProfile ||
+              enrollmentsUnavailable ||
+              !periodAllowed ||
+              isSubmitting ||
+              syncLocked;
 
             return (
               <div

@@ -51,12 +51,12 @@ Supporting top-level directories:
 1. **Three PostgreSQL role tiers**:
    - `reg_owner` (`MIGRATION_DATABASE_URL`): owns all schemas/tables/functions, used strictly by `goose` migrations and test setup; never opened by `cmd/api`.
    - `reg_auth` (`AUTH_DATABASE_URL`, `AUTH_DB_MAX_CONNS=2`): `USAGE ON SCHEMA api` + `EXECUTE` on `api.login_material` and `api.open_session` only. Isolates login spikes from registration traffic.
-   - `reg_app` (`DATABASE_URL`, `DB_MAX_CONNS=16`): `USAGE ON SCHEMA api` + `EXECUTE` on the remaining 9 `api.*` functions. Direct table access returns `42501`.
+   - `reg_app` (`DATABASE_URL`, `DB_MAX_CONNS=16`): `USAGE ON SCHEMA api` + `EXECUTE` on the remaining 15 `api.*` functions. Direct table access returns `42501`.
 2. **Zero-DB `BearerAuth` + DB-enforced RBAC**:
    - `middleware.BearerAuth()` rejects missing/malformed headers or non-32-byte raw base64url tokens in memory, hashes the token with SHA-256 into `middleware.SessionDigest`, and stores it via an unexported context key.
    - Every authenticated `api.*` call invokes `iam.require_actor(p_digest, p_permission)` inside PostgreSQL, avoiding a second DB round-trip in middleware.
 3. **Bounded CPU & rate limiting**:
-   - `LoginRateLimit` applies a per-IP token bucket (`c.ClientIP()`, with `SetTrustedProxies(nil)`) on `POST /api/v1/login` only, using mutex-guarded lazy eviction and a `4096`-bucket cap (no background goroutine).
+   - `LoginRateLimit` applies a per-IP token bucket (`c.ClientIP()`, defaulting to `SetTrustedProxies(nil)` unless `TRUSTED_PROXY_CIDRS` explicitly trusts internal proxy CIDRs) on `POST /api/v1/login` only, using mutex-guarded lazy eviction and a `4096`-bucket cap (no background goroutine).
    - `IAMService.Login` bounds concurrent Argon2id checks with `MAX_PASSWORD_HASHES` (default `4`), returning `httpx.ErrRateLimited` (`429`) when full, and verifies against a precomputed `dummyHash` for unknown users.
 4. **No secret leakage & strict inputs**:
    - `Logger` logs `request_id`, `method`, `c.FullPath()`, `status`, `latency_ms`, and `client_ip`—never `Authorization`, bearer tokens, passwords, query strings, or request bodies.

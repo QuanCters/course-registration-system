@@ -121,6 +121,40 @@ describe("BFF CSRF protection", () => {
     });
     expect(verifyMutationCsrf(proxyReq, { BFF_TRUST_PROXY: "true" })).toEqual({ ok: true });
   });
+
+  it("pins comma-separated APP_ORIGIN even when BFF_TRUST_PROXY=true and X-Forwarded-Host is spoofed", () => {
+    const spoofedReq = new Request("http://web:3000/api/v1/registrations", {
+      method: "POST",
+      headers: {
+        Origin: "https://evil.example.com",
+        "X-Forwarded-Proto": "https",
+        "X-Forwarded-Host": "evil.example.com",
+        "X-CSRF-Protection": "1",
+      },
+    });
+    expect(
+      verifyMutationCsrf(spoofedReq, {
+        APP_ORIGIN: "https://reg.example.edu, https://alt.example.edu",
+        BFF_TRUST_PROXY: "true",
+      }),
+    ).toMatchObject({ ok: false });
+
+    const allowedSecondReq = new Request("http://web:3000/api/v1/registrations", {
+      method: "POST",
+      headers: {
+        Origin: "https://alt.example.edu",
+        "X-Forwarded-Proto": "https",
+        "X-Forwarded-Host": "evil.example.com",
+        "X-CSRF-Protection": "1",
+      },
+    });
+    expect(
+      verifyMutationCsrf(allowedSecondReq, {
+        APP_ORIGIN: "https://reg.example.edu, https://alt.example.edu",
+        BFF_TRUST_PROXY: "true",
+      }),
+    ).toEqual({ ok: true });
+  });
 });
 
 describe("BFF allowlist and traversal protection", () => {

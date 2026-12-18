@@ -18,6 +18,8 @@ export function OfferingList({
   total,
   onPageChange,
   isLoading,
+  error,
+  onRetry,
 }: {
   offerings: OfferingItem[];
   selectedOfferingId: number | null;
@@ -29,6 +31,8 @@ export function OfferingList({
   total: number;
   onPageChange: (nextPage: number) => void;
   isLoading: boolean;
+  error?: string | null;
+  onRetry?: () => void;
 }): React.JSX.Element {
   const { t } = useTranslation();
 
@@ -46,7 +50,16 @@ export function OfferingList({
       </div>
 
       <div className="mt-4 space-y-2">
-        {isLoading ? (
+        {error ? (
+          <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">
+            <p>{error}</p>
+            {onRetry && (
+              <Button size="sm" variant="secondary" className="mt-2" onClick={onRetry}>
+                {t("common.actions.retry")}
+              </Button>
+            )}
+          </div>
+        ) : isLoading ? (
           <p className="py-6 text-center text-sm text-slate-500">{t("common.states.loading")}</p>
         ) : offerings.length === 0 ? (
           <p className="py-6 text-center text-sm text-slate-500">{t("registration.offerings.empty")}</p>

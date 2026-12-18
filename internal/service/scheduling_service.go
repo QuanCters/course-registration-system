@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 	"unicode/utf8"
 
@@ -64,6 +65,10 @@ func (s *SchedulingService) ListSemesterOfferings(ctx context.Context, digest mi
 	}
 	if input.PageSize < 1 || input.PageSize > maxOfferingsPageSize {
 		return entity.OfferingPage{}, fmt.Errorf("page_size must be between 1 and %d: %w", maxOfferingsPageSize, httpx.ErrInvalidRequest)
+	}
+	offset64 := int64(input.Page-1) * int64(input.PageSize)
+	if offset64 < 0 || offset64 > math.MaxInt32 {
+		return entity.OfferingPage{}, fmt.Errorf("page offset out of range: %w", httpx.ErrInvalidRequest)
 	}
 	input.Query = strings.TrimSpace(input.Query)
 	if utf8.RuneCountInString(input.Query) > maxOfferingQueryRunes {

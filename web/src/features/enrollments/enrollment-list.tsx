@@ -19,6 +19,9 @@ export function EnrollmentList({
   creditLimit,
   activePeriod,
   isBusy,
+  isLoading = false,
+  error,
+  onRetry,
   syncRecoveryStatus,
   onSelectOffering,
   onCancelEnrollment,
@@ -27,6 +30,9 @@ export function EnrollmentList({
   creditLimit: number;
   activePeriod: SemesterPeriod | null;
   isBusy: boolean;
+  isLoading?: boolean;
+  error?: string | null;
+  onRetry?: () => void;
   syncRecoveryStatus: SyncRecoveryStatus;
   onSelectOffering: (offeringId: number) => void;
   onCancelEnrollment: (enrollmentId: number) => void;
@@ -55,7 +61,18 @@ export function EnrollmentList({
         </Badge>
       </div>
 
-      {enrollments.length === 0 ? (
+      {error ? (
+        <div role="alert" className="mt-4 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">
+          <p>{error}</p>
+          {onRetry && (
+            <Button size="sm" variant="secondary" className="mt-2" onClick={onRetry}>
+              {t("common.actions.retry")}
+            </Button>
+          )}
+        </div>
+      ) : isLoading ? (
+        <p className="py-6 text-center text-sm text-slate-500">{t("common.states.loading")}</p>
+      ) : enrollments.length === 0 ? (
         <p className="py-6 text-center text-sm text-slate-500">
           {t("registration.enrollments.empty")}
         </p>

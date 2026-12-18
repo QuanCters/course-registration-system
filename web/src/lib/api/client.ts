@@ -129,7 +129,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
       return parsed as T;
     }
 
-    if (res.status === 401) {
+    if (res.status === 401 && path !== "/api/auth/login") {
       options.onUnauthorized?.();
     }
 

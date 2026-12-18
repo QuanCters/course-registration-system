@@ -25,7 +25,7 @@ Frontend conventions for the Next.js (`web/`) service of `course-registration-sy
 4. **Registration safety (M1.5)**:
    - `useRequestSectionMutation` and `useCancelEnrollmentMutation` MUST set `retry: false` and MUST NOT apply optimistic updates.
    - Disable action buttons while mutations are `isPending` or while `syncRecoveryStatus` is `'syncing'` or `'sync_failed'`.
-   - On network failure, client `12s` abort (`network_uncertain`), `502`, `504 gateway_timeout`, or `409 concurrency_conflict`, automatically refetch `enrollments/details` and `sections` (and `offerings`) before unlocking — never auto-resend `POST /api/v1/registrations` or `POST /api/v1/registrations/cancel`.
+   - On network failure, client `15s` abort (`network_uncertain`), `502`, BFF `12s` `504 gateway_timeout`, or `409 concurrency_conflict`, automatically refetch `enrollments/details` and `sections` (and `offerings`) before unlocking — never auto-resend `POST /api/v1/registrations` or `POST /api/v1/registrations/cancel`.
 5. **i18n & accessibility**:
    - Default locale is `vi`; keep `web/src/locales/vi/*.json` and `web/src/locales/en/*.json` 100% key-synchronized (verified by `i18n.test.ts`).
    - Translate errors by stable backend error codes (`P1xxx`, `concurrency_conflict`, etc.) with fallback to server detail.

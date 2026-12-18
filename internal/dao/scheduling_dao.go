@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"course-registration-system/internal/database"
@@ -202,7 +203,11 @@ func (d *SchedulingDAO) ListSemesters(ctx context.Context, digest middleware.Ses
 // ListSemesterOfferings searches and paginates open course offerings for a semester via api.offerings,
 // retrying 40001 up to 3 attempts.
 func (d *SchedulingDAO) ListSemesterOfferings(ctx context.Context, digest middleware.SessionDigest, input entity.OfferingSearchInput) (entity.OfferingPage, error) {
-	offset := (input.Page - 1) * input.PageSize
+	offset64 := int64(input.Page-1) * int64(input.PageSize)
+	if offset64 < 0 || offset64 > math.MaxInt32 {
+		return entity.OfferingPage{}, fmt.Errorf("list semester offerings offset overflow: %w", httpx.ErrInvalidRequest)
+	}
+	offset := int32(offset64)
 	var page entity.OfferingPage
 
 	err := httpx.RetryOnSerializationConflict(ctx, schedulingReadMaxAttempts, func() error {

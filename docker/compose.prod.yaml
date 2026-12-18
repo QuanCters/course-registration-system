@@ -53,6 +53,7 @@ services:
       PORT: 3000
       GO_API_BASE_URL: http://api:${PORT:-8080}
       BFF_TRUST_PROXY: "true"
+      # Set APP_ORIGIN to the public HTTPS URL; only set AUTH_COOKIE_SECURE=false on local HTTP smoke without TLS.
       APP_ORIGIN: ${APP_ORIGIN:?APP_ORIGIN is required}
       AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-true}
     expose:

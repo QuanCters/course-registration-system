@@ -48,13 +48,13 @@ All HTTP endpoints are wired in [internal/router/router.go](../internal/router/r
 - **Response**: `204 No Content`.
 
 #### 3. `GET /api/v1/me`
-- **Auth / Pool**: `BearerAuth` (any active authenticated actor via `iam.require_actor(digest, NULL)`) → `appStore` (`api.me`, retries `40001` ≤ 3).
+- **Auth / Pool**: `BearerAuth` (any active, non-expired session in `iam.user_sessions` joined with active `iam.users`) → `appStore` (`api.me`, retries `40001` ≤ 3).
 - **Response `200 OK`**: `{"user_id", "username", "student_id", "student_code", "full_name", "major_code", "major_name", "roles": [...], "permissions": [...]}` (`student_*` / `major_*` are `null` when not linked to a student profile).
 
 #### 4. `POST /api/v1/admin/users`
 - **Auth / Pool**: `BearerAuth` (`users.manage`) → `appStore` (`api.create_user`).
-- **Request**: `{"username", "password", "role"?: "<string>", "student_id"?: <int64>}` (`password` must be non-empty).
-- **Response `201 Created`**: `{"user_id", "username", "role", "student_id"}`.
+- **Request**: `{"username": "<non-blank string>", "password": "<>= 8 bytes>", "student_id"?: <int64 > 0>}` (strict JSON; roles are assigned separately via `PUT /api/v1/admin/users/:id/roles/:role`).
+- **Response `201 Created`**: `{"user_id", "username", "student_id"}`.
 - **Errors**: `400` (`invalid_request`), `401`, `403`, `404` (`not_found`), `409` (`conflict` on duplicate normalized username or already-linked `student_id`).
 
 #### 5. `PUT /api/v1/admin/users/:id/student` and `DELETE /api/v1/admin/users/:id/student`
@@ -73,11 +73,11 @@ All HTTP endpoints are wired in [internal/router/router.go](../internal/router/r
 
 #### 7. `GET /api/v1/semesters`
 - **Auth / Pool**: `BearerAuth` (`catalog.read` permission) → `appStore` (`api.semesters`, retries `40001` ≤ 3).
-- **Response `200 OK`**: `{"items": [...]}` ordered descending by `semester_id`, with `effective_credit_limit`, `active_period`, and all 3 seeded `periods` (`official`, `supplementary`, `adjustment`) exposing `can_register`, `can_switch`, `can_cancel`.
+- **Response `200 OK`**: `{"items": [...]}` ordered by `academic_year_start DESC NULLS LAST, term_no DESC NULLS LAST, id DESC`, with `effective_credit_limit`, `active_period`, and all 3 seeded `periods` (`official`, `supplementary`, `adjustment`) exposing `can_register`, `can_switch`, `can_cancel`.
 
 #### 8. `GET /api/v1/semesters/:id/offerings`
 - **Auth / Pool**: `BearerAuth` (`catalog.read` permission) → `appStore` (`api.offerings`, retries `40001` ≤ 3).
-- **Query**: `q` (max 100 chars), `page` (default `1`), `page_size` (default `20`, max `100`).
+- **Query**: `q` (max 100 runes), `page` (default `1`, `(page-1)*page_size <= MaxInt32`), `page_size` (default `20`, max `100`).
 - **Response `200 OK`**: `{"items": [...], "page", "page_size", "total"}` (non-cancelled sections count & minimum remaining seats per option).
 
 #### 9. `GET /api/v1/offerings/:id/sections`
@@ -145,7 +145,7 @@ All HTTP endpoints are wired in [internal/router/router.go](../internal/router/r
 #### 13. `GET /api/v1/enrollments/details?semester_id=<id>`
 - **Auth / Pool**: `BearerAuth` (`enrollment.read` + non-null `student_id`) → `appStore` (`api.my_enrollment_details`, retries `40001` ≤ 3).
 - **Query**: `semester_id` required positive `int64`.
-- **Response `200 OK`**: `{"items": [...]}` ordered by `course_code`, returning enriched labels (`offering_id`, `course_id`, `course_code`, `course_name`, `section_id`, `section_code`, `lab_id`, `lab_code`, `credits`, `status`) without duplicating label logic in the Next.js BFF.
+- **Response `200 OK`**: `{"items": [...]}` ordered by `e.id`, returning enriched labels (`offering_id`, `course_id`, `course_code`, `course_name`, `section_id`, `section_code`, `lab_id`, `lab_code`, `credits`, `status`) without duplicating label logic in the Next.js BFF.
 
 ### Registrar Workflows
 

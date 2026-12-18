@@ -426,12 +426,108 @@ describe("Student login, registration flow, and M1.5 recovery", () => {
     expect(window.localStorage.length).toBe(0);
     expect(window.sessionStorage.length).toBe(0);
 
-    // Verify 401 triggers onUnauthorized callback
+    // Verify 401 triggers onUnauthorized callback for non-login requests, but NOT for POST /api/auth/login
     const unauthClient = createApiClient({
       fetchImpl: vi.fn(async () => new Response(JSON.stringify({ code: "unauthorized", error: "expired" }), { status: 401 })),
       onUnauthorized,
     });
+    await expect(unauthClient.login({ username: "sv01", password: "wrong" })).rejects.toBeInstanceOf(ApiClientError);
+    expect(onUnauthorized).not.toHaveBeenCalled();
+
     await expect(unauthClient.getMe()).rejects.toBeInstanceOf(ApiClientError);
     expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears stale receipt on next mutation, refreshes enrollments on 409 receipt, and locks section submit on query failure", async () => {
+    let failEnrollments = false;
+    let enrollmentFetchCount = 0;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url === "/api/v1/me") {
+        return new Response(JSON.stringify(baseMe), { status: 200 });
+      }
+      if (url === "/api/v1/semesters") {
+        return new Response(JSON.stringify(makeSemesters()), { status: 200 });
+      }
+      if (url.startsWith("/api/v1/semesters/1/offerings")) {
+        return new Response(JSON.stringify(baseOfferings), { status: 200 });
+      }
+      if (url === "/api/v1/offerings/100/sections") {
+        return new Response(JSON.stringify(cs101Sections), { status: 200 });
+      }
+      if (url.startsWith("/api/v1/enrollments/details")) {
+        enrollmentFetchCount++;
+        if (failEnrollments) {
+          return new Response(JSON.stringify({ code: "bad_gateway", error: "down" }), { status: 502 });
+        }
+        return new Response(JSON.stringify({ items: [] }), { status: 200 });
+      }
+      if (url === "/api/v1/registrations" && method === "POST") {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        if (body.lab_id === 302) {
+          return new Response(
+            JSON.stringify({
+              turn_no: 1,
+              accepted: true,
+              result_code: "00000",
+              detail: "ok",
+              enrollment_id: 901,
+              policy_code: "v1",
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            turn_no: 2,
+            accepted: false,
+            result_code: "P1006",
+            detail: "lab full",
+            enrollment_id: null,
+            policy_code: "v1",
+          }),
+          { status: 409 },
+        );
+      }
+      throw new Error(`Unexpected ${method} ${url}`);
+    });
+
+    const client = createApiClient({ fetchImpl: fetchMock });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+
+    renderWithProviders(<RegistrationWorkspace client={client} />, qc, "vi");
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /CS101/ })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /CS101/ }));
+    await waitFor(() => {
+      expect(screen.getByTestId("submit-option-201-302")).toBeEnabled();
+    });
+
+    // 1) Accepted receipt shows, then starting next mutation must clear stale accepted receipt and 409 must refetch enrollments
+    fireEvent.click(screen.getByTestId("submit-option-201-302"));
+    await waitFor(() => {
+      expect(screen.getByText(/Đăng ký thành công/)).toBeInTheDocument();
+    });
+    const before409Count = enrollmentFetchCount;
+    fireEvent.click(screen.getByTestId("submit-option-201-301"));
+    await waitFor(() => {
+      expect(screen.getByText(/Nhóm thực hành đã đầy/)).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Đăng ký thành công/)).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(enrollmentFetchCount).toBeGreaterThan(before409Count);
+    });
+
+    // 2) When enrollments query fails, show explicit error alert and lock section submits
+    failEnrollments = true;
+    await qc.refetchQueries({ queryKey: ["enrollments", "details", 1] });
+    await waitFor(() => {
+      expect(screen.getByText(/Không thể kết nối tới máy chủ nghiệp vụ/)).toBeInTheDocument();
+    });
+    expect(screen.getByTestId("submit-option-201-302")).toBeDisabled();
   });
 });
