@@ -63,10 +63,10 @@ tidy:
 	go mod tidy
 
 db-up:
-	docker compose up -d --wait
+	docker compose -f docker/compose.local.yaml up -d --wait
 
 db-down:
-	docker compose down
+	docker compose -f docker/compose.local.yaml down
 
 db-bootstrap:
 	psql -v ON_ERROR_STOP=1 "$(BOOTSTRAP_DATABASE_URL)" -f db/init/01_create_roles.sql

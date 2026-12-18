@@ -1,18 +1,9 @@
-package registration
+package entity
 
 import "time"
 
 // SemesterID identifies an academic semester record.
 type SemesterID int64
-
-// OfferingID identifies a course offering record.
-type OfferingID int64
-
-// SectionID identifies a course section record.
-type SectionID int64
-
-// LabID identifies a section lab record.
-type LabID int64
 
 // EnrollmentID identifies a student enrollment record.
 type EnrollmentID int64

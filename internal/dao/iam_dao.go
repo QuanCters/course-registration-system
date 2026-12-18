@@ -1,4 +1,4 @@
-package iam
+package dao
 
 import (
 	"context"
@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"course-registration-system/internal/database"
+	"course-registration-system/internal/entity"
 	"course-registration-system/internal/httpx"
 	"course-registration-system/internal/middleware"
 
@@ -19,55 +20,53 @@ SELECT user_id, password_hash, auth_version
 FROM api.login_material($1::text)
 `
 
-// RepositoryDeps groups the role-separated database interfaces required by Repository.
-type RepositoryDeps struct {
+// IAMDeps groups the role-separated database interfaces required by IAMDAO.
+type IAMDeps struct {
 	AuthDB      database.DBTX
 	AuthQuerier database.Querier
 	AppQuerier  database.Querier
 }
 
-// Repository executes IAM persistence operations against PostgreSQL api.* functions.
-type Repository struct {
+// IAMDAO executes IAM persistence operations against PostgreSQL api.* functions.
+type IAMDAO struct {
 	authDB      database.DBTX
 	authQuerier database.Querier
 	appQuerier  database.Querier
 }
 
-var _ Store = (*Repository)(nil)
-
-// NewRepository constructs a Repository with separate auth and app database privileges.
-func NewRepository(deps RepositoryDeps) *Repository {
-	return &Repository{
+// NewIAMDAO constructs an IAMDAO with separate auth and app database privileges.
+func NewIAMDAO(deps IAMDeps) *IAMDAO {
+	return &IAMDAO{
 		authDB:      deps.AuthDB,
 		authQuerier: deps.AuthQuerier,
 		appQuerier:  deps.AppQuerier,
 	}
 }
 
-// LoginMaterial fetches credential verification material for username, returning ErrInvalidCredentials if absent.
-func (r *Repository) LoginMaterial(ctx context.Context, username string) (LoginMaterial, error) {
+// LoginMaterial fetches credential verification material for username, returning entity.ErrInvalidCredentials if absent.
+func (d *IAMDAO) LoginMaterial(ctx context.Context, username string) (entity.LoginMaterial, error) {
 	var userID int64
 	var passwordHash string
 	var authVersion int64
 
-	err := r.authDB.QueryRow(ctx, loginMaterialQuery, username).Scan(&userID, &passwordHash, &authVersion)
+	err := d.authDB.QueryRow(ctx, loginMaterialQuery, username).Scan(&userID, &passwordHash, &authVersion)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return LoginMaterial{}, ErrInvalidCredentials
+			return entity.LoginMaterial{}, entity.ErrInvalidCredentials
 		}
-		return LoginMaterial{}, fmt.Errorf("login material: %w", err)
+		return entity.LoginMaterial{}, fmt.Errorf("login material: %w", err)
 	}
 
-	return LoginMaterial{
-		UserID:       UserID(userID),
+	return entity.LoginMaterial{
+		UserID:       entity.UserID(userID),
 		PasswordHash: passwordHash,
-		AuthVersion:  AuthVersion(authVersion),
+		AuthVersion:  entity.AuthVersion(authVersion),
 	}, nil
 }
 
 // OpenSession persists a hashed session token digest for an authenticated user and returns its expiry.
-func (r *Repository) OpenSession(ctx context.Context, userID UserID, authVersion AuthVersion, tokenDigest []byte) (time.Time, error) {
-	expires, err := r.authQuerier.OpenSession(ctx, database.OpenSessionParams{
+func (d *IAMDAO) OpenSession(ctx context.Context, userID entity.UserID, authVersion entity.AuthVersion, tokenDigest []byte) (time.Time, error) {
+	expires, err := d.authQuerier.OpenSession(ctx, database.OpenSessionParams{
 		UserID:      int64(userID),
 		AuthVersion: int64(authVersion),
 		TokenDigest: tokenDigest,
@@ -82,16 +81,16 @@ func (r *Repository) OpenSession(ctx context.Context, userID UserID, authVersion
 }
 
 // Logout revokes the session associated with digest.
-func (r *Repository) Logout(ctx context.Context, digest middleware.SessionDigest) error {
-	if err := r.appQuerier.Logout(ctx, digest.Bytes()); err != nil {
+func (d *IAMDAO) Logout(ctx context.Context, digest middleware.SessionDigest) error {
+	if err := d.appQuerier.Logout(ctx, digest.Bytes()); err != nil {
 		return fmt.Errorf("logout: %w", err)
 	}
 	return nil
 }
 
 // SetRole grants or revokes role for userID on behalf of the session identified by digest.
-func (r *Repository) SetRole(ctx context.Context, digest middleware.SessionDigest, userID UserID, role RoleCode, enabled bool) error {
-	err := r.appQuerier.SetRole(ctx, database.SetRoleParams{
+func (d *IAMDAO) SetRole(ctx context.Context, digest middleware.SessionDigest, userID entity.UserID, role entity.RoleCode, enabled bool) error {
+	err := d.appQuerier.SetRole(ctx, database.SetRoleParams{
 		TokenDigest: digest.Bytes(),
 		UserID:      int64(userID),
 		RoleCode:    string(role),

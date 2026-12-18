@@ -1,8 +1,11 @@
 # Thiết kế tích hợp lõi đăng ký học phần PostgreSQL vào backend Go Gin
 
 **Ngày:** 2026-12-17  
-**Trạng thái:** Đã chốt quy ước thiết kế (theo phương án 1 + A/A) — Chuyển sang lập kế hoạch triển khai  
+**Trạng thái:** Tài liệu thiết kế Giai đoạn 1 (đã hoàn thành); cấu trúc mã Go & Docker đã được refactor ngày 2026-12-18 theo [AGENTS.md](file:///home/quan/workspace/personal/projects/course-registration-system/AGENTS.md)  
 **Nguồn tích hợp:** `/mnt/c/Users/ACER/Downloads/dang_ky_hoc_phan_go_postgresql`
+
+> [!NOTE]
+> Từ ngày 2026-12-18, cấu trúc gói Go từ thiết kế ban đầu (`internal/modules/{iam,scheduling,registration}`, `internal/server/router.go`, `compose.yaml`) đã được tổ chức lại theo kiến trúc phân tầng được quy định tại [AGENTS.md](file:///home/quan/workspace/personal/projects/course-registration-system/AGENTS.md): `internal/entity/`, `internal/dao/`, `internal/service/`, `internal/admin/`, `internal/handler/`, `internal/router/`, `internal/server/`, kèm `web/` và `docker/` (`compose.local.yaml`, `compose.prod.yaml`, `Dockerfile`). Logic PostgreSQL 8 schema / 11 hàm `api.*`, dual pool (`reg_app`/`reg_auth`) và hợp đồng HTTP vẫn giữ nguyên.
 
 ---
 

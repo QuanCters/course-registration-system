@@ -1,12 +1,30 @@
 # Course Registration System API
 
-Backend Go (Gin) tích hợp PostgreSQL 19 cho hệ thống đăng ký học phần. Kiến trúc sử dụng dual database pool tách quyền (`reg_app` cho nghiệp vụ và `reg_auth` riêng cho đăng nhập), schema PostgreSQL gồm 8 schema và 11 hàm `api.*` thực thi kiểm tra phiên, RBAC, sức chứa, điều kiện tiên quyết và trùng lịch nguyên tử trong DB, kết hợp `sqlc` và `pgx` trên các module `iam`, `scheduling`, `registration`.
+Backend Go (Gin) tích hợp PostgreSQL 19 cho hệ thống đăng ký học phần. Kiến trúc sử dụng dual database pool tách quyền (`reg_app` cho nghiệp vụ và `reg_auth` riêng cho đăng nhập), schema PostgreSQL gồm 8 schema và 11 hàm `api.*` thực thi kiểm tra phiên, RBAC, sức chứa, điều kiện tiên quyết và trùng lịch nguyên tử trong DB, kết hợp `sqlc` và `pgx` qua các tầng `entity`, `dao`, `service`, `admin`, `handler`, `router` và `server`.
 
 ## Yêu cầu môi trường
 
 - Go `1.26.12` trở lên (`GOTOOLCHAIN=auto` tự tải toolchain nếu cần)
-- Docker & Docker Compose (PostgreSQL 19 qua `compose.yaml`)
+- Docker & Docker Compose (PostgreSQL 19 qua `docker/compose.local.yaml` và stack production qua `docker/compose.prod.yaml`)
 - `psql` (PostgreSQL client), `goose` (migration), `sqlc` (sinh mã SQL)
+
+## Cấu trúc thư mục
+
+- `cmd/api/main.go`: CLI entrypoint gọi `server.Run()`.
+- `internal/config/`: nạp và kiểm tra biến môi trường runtime (không tự nạp `.env`, không đọc `MIGRATION_DATABASE_URL`, `BOOTSTRAP_*`, `TEST_*`).
+- `internal/database/`: khởi tạo pool `pgxpool` (`NewPool`), wrapper `Store` (`Queries()`, `DB()`, `Ping`, `WithTx`), mã sinh từ `sqlc`, và integration test ranh giới pool/contract.
+- `internal/entity/`: các domain ID (`UserID`, `OfferingID`, `SectionID`, `LabID`, `SemesterID`, `EnrollmentID`, v.v.), sentinel error (`ErrInvalidCredentials`), và model dùng chung.
+- `internal/dao/`: tầng truy cập dữ liệu (`IAMDAO`, `SchedulingDAO`, `RegistrationDAO`) gọi 11 hàm `api.*` qua `database.Querier` và `database.DBTX`.
+- `internal/httpx/`: chuẩn hóa `ErrorResponse` (`{"code","error"}`), `WriteError`, `DecodeStrictJSON`, `ParsePositiveID`, và `RetryOnSerializationConflict` (`40001`).
+- `internal/middleware/`: `RequestID`, `Logger` (`slog`), `Recovery`, `MaxBodySize`, `LoginRateLimit`, và `BearerAuth` (parse bearer token 32-byte raw base64url và tính SHA-256 `SessionDigest` không truy vấn DB).
+- `internal/service/`: nghiệp vụ (`IAMService`, `SchedulingService`, `RegistrationService`), interface store phía consumer, và giới hạn đồng thời Argon2id.
+- `internal/admin/`: route, handler và service quản trị vai trò (`PUT /api/v1/admin/users/:id/roles/:role`).
+- `internal/handler/`: HTTP handler và DTO cho healthcheck, xác thực, lịch học phần, đăng ký và tác vụ registrar.
+- `internal/router/`: đăng ký router Gin (`New`), chính sách proxy/method/body limit và unit test router.
+- `internal/server/`: khởi tạo dual pool (`appStore`, `authStore`), wire dependency (`NewHandler`, `Run`), timeout `http.Server`, graceful shutdown (`10s`), E2E integration test và burst load test.
+- `web/`: frontend placeholder tĩnh (`index.html`, `README.md`).
+- `docker/`: cấu hình container local (`compose.local.yaml`) và production (`compose.prod.yaml`, `Dockerfile`).
+- `db/`: script bootstrap role (`db/init/01_create_roles.sql`), migration `goose` (`db/migrations/`), truy vấn và contract `sqlc` (`db/queries/`, `db/sqlc/`).
 
 ## Khởi tạo và chạy từ đầu
 

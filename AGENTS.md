@@ -11,26 +11,31 @@ Use this file as the local operating guide for `course-registration-system` (Go 
 
 ## Repository layout
 
-- `cmd/api/main.go`: process entrypoint, `config.Load()`, dual `database.NewPool`/`NewStore` lifecycle (`appStore` + `authStore`), module wiring (`iam`, `scheduling`, `registration`), explicit `http.Server` timeouts (`ReadHeaderTimeout: 5s`, `ReadTimeout: 10s`, `WriteTimeout: 15s`, `IdleTimeout: 60s`), `signal.NotifyContext`, and `10s` graceful shutdown.
+- `cmd/api/main.go`: Go CLI entrypoint delegating process startup and shutdown to `server.Run()`.
 - `internal/config/`: process environment loading (`PORT`, `GIN_MODE`, `DATABASE_URL`, `AUTH_DATABASE_URL`, `DB_MAX_CONNS`, `AUTH_DB_MAX_CONNS`, `MAX_PASSWORD_HASHES`, `LOGIN_RATE_LIMIT_RPS`, `LOGIN_RATE_LIMIT_BURST`) and unit tests. Never auto-loads `.env`. `MIGRATION_DATABASE_URL`, `BOOTSTRAP_*`, and `TEST_*` must stay strictly outside `internal/config/`.
 - `internal/database/`: `pgxpool` connection setup (`NewPool`), `Store` wrapper (`Queries()`, `DB()`, `Ping`, `WithTx`), `sqlc`-generated queries (`api.sql.go`, `health.sql.go`, `models.go`, `querier.go`), and pool/contract integration tests.
+- `internal/entity/`: shared Go domain entities, sentinel errors (`ErrInvalidCredentials`), and distinct domain ID/unit types (`UserID`, `AuthVersion`, `RoleCode`, `OfferingID`, `SectionID`, `LabID`, `SemesterID`, `EnrollmentID`, `StudentID`, `CourseID`).
+- `internal/dao/`: Go data-access layer (`IAMDAO`, `SchedulingDAO`, `RegistrationDAO`) and persistence-facing helpers invoking PostgreSQL `api.*` functions via `database.Querier` and `database.DBTX`.
 - `internal/httpx/`: shared HTTP and PostgreSQL boundary helpers — `ErrorResponse` (`{"code","error"}`), `WriteError` (sentinel errors + SQLSTATE `22004`, `28000`, `42501`, `40001`, `P1*`), `DecodeStrictJSON` (`MaxJSONBodyBytes = 8192`, `DisallowUnknownFields`), `ParsePositiveID`, and `RetryOnSerializationConflict` (`40001`).
 - `internal/middleware/`: Gin HTTP middleware — `RequestID`, `Logger` (`slog`), `Recovery` (JSON 500 `ErrorResponse`), `MaxBodySize`, `LoginRateLimit` (per-IP token bucket with lazy eviction), and `BearerAuth` (strict 32-byte raw base64url parsing + SHA-256 `SessionDigest` stored on request context without DB queries).
-- `internal/modules/{iam,scheduling,registration}/`: vertical domain modules; each module owns its `types.go`, `dto.go`, `repository.go`, `service.go`, `handler.go`, and unit tests. Keep domain code under `internal/modules/` rather than creating `pkg/` or `dao/`.
-- `internal/handler/`: `health.go` (`HealthHandler`, verifying readiness across all configured `DBPinger` pools).
-- `internal/server/`: `router.go` (`gin.New()`, `RequestID`, `Logger`, `Recovery`, `SetTrustedProxies(nil)`, `HandleMethodNotAllowed = true`, JSON `ErrorResponse` for `NoRoute`/`NoMethod`, `/health`, `/api/v1/health`, and `/api/v1` route group with `MaxBodySize`), plus unit, integration (`api_integration_test.go`), and burst load (`load_test.go`) tests.
+- `internal/service/`: business services (`IAMService`, `SchedulingService`, `RegistrationService`), consumer-side store interfaces (`IAMStore`, `SchedulingStore`, `RegistrationStore`), Argon2id password hashing/verification, and unit tests.
+- `internal/admin/`: admin route registration (`RegisterRoutes`), HTTP handler (`Handler.SetRole`), role-management service (`Service`, `Store`), and unit tests.
+- `internal/handler/`: HTTP handlers (`HealthHandler`, `IAMHandler`, `SchedulingHandler`, `RegistrationHandler`), request/response DTOs, and handler unit tests.
+- `internal/router/`: HTTP route registration (`New(deps Deps) *gin.Engine`), `SetTrustedProxies(nil)`, `HandleMethodNotAllowed = true`, JSON `ErrorResponse` for `NoRoute`/`NoMethod`, `/health`, `/api/v1/health`, `/api/v1` route group with `MaxBodySize`, and router unit tests.
+- `internal/server/`: server bootstrap and config wiring (`NewHandler`, `Run`), dual `database.NewPool`/`NewStore` lifecycle (`appStore` + `authStore`), explicit `http.Server` timeouts (`ReadHeaderTimeout: 5s`, `ReadTimeout: 10s`, `WriteTimeout: 15s`, `IdleTimeout: 60s`), `signal.NotifyContext`, `10s` graceful shutdown, plus E2E integration (`api_integration_test.go`) and burst load (`load_test.go`) tests.
+- `web/`: minimal static frontend placeholder (`index.html`, `README.md`).
+- `docker/`: local (`compose.local.yaml`) and production (`compose.prod.yaml`, `Dockerfile`) container definitions; `compose.local.yaml` mounts `../db/init/` on fresh PostgreSQL 19 initialization.
 - `db/init/`: `01_create_roles.sql` idempotent bootstrap creating `reg_owner`, `reg_app`, and `reg_auth` roles and revoking `CREATE ON SCHEMA public FROM PUBLIC`.
 - `db/migrations/`: `goose` SQL migrations `00001_academic.sql`–`00006_api_grants.sql` defining the authoritative PostgreSQL schema (8 schemas: `academic`, `catalog`, `scheduling`, `policy`, `registration`, `iam`, `audit`, `api`, and 11 `api.*` functions).
 - `db/queries/` and `db/sqlc/`: `api.sql`, `health.sql`, and `00_api_contract.sql` configured via `sqlc.yaml`. `db/sqlc/00_api_contract.sql` is **codegen-only for `sqlc generate`** and must NEVER be executed against live PostgreSQL (`internal/database/contract_integration_test.go` verifies it stays aligned with live DB signatures).
-- `compose.yaml`: local PostgreSQL 19 container mounting `db/init/` on fresh initialization.
 
 ## Go and Gin conventions
 
 Follow `.agents/skills/go-best-practices/SKILL.md` for Go and Gin edits. Keep these project-wide defaults consistent:
 
-- **Packages and files**: lowercase singular packages without underscores (`config`, `handler`, `httpx`, `middleware`, `server`, `iam`, `scheduling`, `registration`; avoid `util`, `common`, `base`). Use lowercase `snake_case.go` filenames (`health.go`, `router.go`, `request_id.go`, `config_test.go`), omitting redundant layer suffixes unless disambiguating multiple files in one package.
-- **Types and interfaces**: CamelCase exported types (`Config`, `SessionDigest`, `HealthHandler`). Name single-method interfaces with `-er` (`DBPinger`), define narrow interfaces at the consumer (`Store` in each module), and return concrete structs from constructors. Define distinct domain ID and unit types (`UserID`, `OfferingID`, `SectionID`, `EnrollmentID`, etc.) instead of bare `int64` or `string` primitives.
-- **Functions, constants, errors**: CamelCase functions starting with a verb (`Load`, `NewRouter`, `DecodeStrictJSON`), with `Is`/`Has`/`Can` prefixes for booleans. Use typed CamelCase constants and `Err...` sentinel errors (`ErrInvalidRequest`, `ErrUnauthorized`, `ErrForbidden`, `ErrNotFound`, `ErrConflict`, `ErrRateLimited`) wrapped with `fmt.Errorf("op: %w", err)`. Keep acronym casing consistent (`HTTP`, `ID`, `URL`, `JSON`, `IAM`, `RPS`).
+- **Packages and files**: lowercase singular packages without underscores (`admin`, `config`, `dao`, `database`, `entity`, `handler`, `httpx`, `middleware`, `router`, `server`, `service`; avoid `util`, `common`, `base`). Use lowercase `snake_case.go` filenames (`health.go`, `router.go`, `request_id.go`, `config_test.go`), omitting redundant layer suffixes unless disambiguating multiple files in one package.
+- **Types and interfaces**: CamelCase exported types (`Config`, `SessionDigest`, `HealthHandler`). Name single-method interfaces with `-er` (`DBPinger`), define narrow interfaces at the consumer (`IAMStore`, `SchedulingStore`, `RegistrationStore`, `admin.Store`), and return concrete structs from constructors. Define distinct domain ID and unit types (`UserID`, `OfferingID`, `SectionID`, `EnrollmentID`, etc.) in `internal/entity/` instead of bare `int64` or `string` primitives.
+- **Functions, constants, errors**: CamelCase functions starting with a verb (`Load`, `New`, `DecodeStrictJSON`), with `Is`/`Has`/`Can` prefixes for booleans. Use typed CamelCase constants and `Err...` sentinel errors (`ErrInvalidRequest`, `ErrUnauthorized`, `ErrForbidden`, `ErrNotFound`, `ErrConflict`, `ErrRateLimited`) wrapped with `fmt.Errorf("op: %w", err)`. Keep acronym casing consistent (`HTTP`, `ID`, `URL`, `JSON`, `IAM`, `RPS`).
 - **Response payloads**: use `httpx.ErrorResponse` (`{"code","error"}`) across `NoRoute`, `NoMethod`, middleware, and `httpx.WriteError`; return `receiptResponse` (`turn_no`, `accepted`, `result_code`, `detail`, `enrollment_id`, `policy_code`) on `POST /api/v1/registrations`; reserve `gin.H` for `HealthHandler` (`{"status", "service"}`).
 - **Boundaries and logging**: never pass `*gin.Context` below HTTP handlers. Pass `ctx context.Context` as the first parameter across I/O boundaries. Use explicit request and response DTO structs. Use `log/slog` instead of `fmt.Println` or `log.Printf`.
 
@@ -51,7 +56,7 @@ Follow `.agents/skills/go-best-practices/SKILL.md` for Go and Gin edits. Keep th
   - Use `httpx.RetryOnSerializationConflict` only for read queries (`class_options`, `my_enrollments`, `underfilled`, `review_corequisites`) and `cancel_underfilled`.
   - **NEVER retry `POST /api/v1/registrations` (`api.request_section`)**: it assigns turn numbers and writes `audit.registration_receipts`; retrying on `40001` risks duplicate receipts/turns.
 - **Atomic enrollment invariants**: seat-capacity checks, prerequisite checks, schedule-conflict checks, and duplicate-enrollment checks execute atomically inside PostgreSQL (`api.request_section`), never as check-then-act sequences in Go memory.
-- **Bounded Argon2id concurrency**: `iam.Service` gates password hashing/verification with `MAX_PASSWORD_HASHES` (default `4`, returning `ErrRateLimited` when saturated) and runs a dummy Argon2id check on unknown usernames to avoid timing leaks.
+- **Bounded Argon2id concurrency**: `service.IAMService` gates password hashing/verification with `MAX_PASSWORD_HASHES` (default `4`, returning `ErrRateLimited` when saturated) and runs a dummy Argon2id check on unknown usernames to avoid timing leaks.
 
 ## Test tiers, commands, and validation preference
 
@@ -76,7 +81,7 @@ Run from the repository root (`/home/quan/workspace/personal/projects/course-reg
 - `make vet` (`go vet ./...`)
 - `make fmt` (`gofmt -w cmd internal`)
 - `make tidy` (`go mod tidy`)
-- `make db-up` / `make db-down` (start/stop local PostgreSQL 19 via `compose.yaml`)
+- `make db-up` / `make db-down` (start/stop local PostgreSQL 19 via `docker/compose.local.yaml`)
 - `make db-bootstrap` (apply `db/init/01_create_roles.sql` idempotently to `BOOTSTRAP_DATABASE_URL`)
 - `make db-test-reset` (drop/recreate `TEST_DB`, bootstrap roles, and run `goose` migrations)
 - `make sqlc` (`sqlc generate` into `internal/database/`)
@@ -84,7 +89,7 @@ Run from the repository root (`/home/quan/workspace/personal/projects/course-reg
 
 Validation order:
 
-1. Run the narrowest affected package tests while iterating (for example `go test ./internal/server/...`).
+1. Run the narrowest affected package tests while iterating (for example `go test ./internal/router/... ./internal/handler/...`).
 2. Before reporting completion on Go changes, run `make test`, `make vet`, and `go test -race -count=1 ./...` for concurrent code.
 3. When modifying `cmd/api/main.go`, `internal/config/`, `internal/database/`, or server/DB wiring, run `make test-integration` and verify the built `./bin/api` starts, serves `/health` and `/api/v1/health`, and shuts down cleanly on `SIGTERM`.
 

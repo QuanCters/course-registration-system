@@ -1,0 +1,45 @@
+services:
+  postgres:
+    image: postgres:19-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required}
+    volumes:
+      - postgres_data:/var/lib/postgresql
+      - ../db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  api:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PORT: ${PORT:-8080}
+      GIN_MODE: ${GIN_MODE:-release}
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      AUTH_DATABASE_URL: ${AUTH_DATABASE_URL:?AUTH_DATABASE_URL is required}
+      DB_MAX_CONNS: ${DB_MAX_CONNS:-16}
+      AUTH_DB_MAX_CONNS: ${AUTH_DB_MAX_CONNS:-2}
+      MAX_PASSWORD_HASHES: ${MAX_PASSWORD_HASHES:-4}
+      LOGIN_RATE_LIMIT_RPS: ${LOGIN_RATE_LIMIT_RPS:-20}
+      LOGIN_RATE_LIMIT_BURST: ${LOGIN_RATE_LIMIT_BURST:-40}
+    ports:
+      - "${PORT:-8080}:${PORT:-8080}"
+
+volumes:
+  postgres_data:

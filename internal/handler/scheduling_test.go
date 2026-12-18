@@ -1,78 +1,41 @@
-package scheduling
+package handler
 
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"course-registration-system/internal/dao"
 	"course-registration-system/internal/database"
 	"course-registration-system/internal/httpx"
 	"course-registration-system/internal/middleware"
+	"course-registration-system/internal/service"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-func init() {
-	gin.SetMode(gin.TestMode)
-}
-
-type fakeQuerier struct {
-	database.Querier
-	classOptionsFn func(ctx context.Context, arg database.ClassOptionsParams) ([]database.SchedulingRegistrationOption, error)
-}
-
-func (q *fakeQuerier) ClassOptions(ctx context.Context, arg database.ClassOptionsParams) ([]database.SchedulingRegistrationOption, error) {
-	if q.classOptionsFn == nil {
-		return nil, errors.New("unexpected ClassOptions call")
-	}
-	return q.classOptionsFn(ctx, arg)
-}
-
-func newTestRouter(h *Handler) *gin.Engine {
+func newSchedulingTestRouter(h *SchedulingHandler) *gin.Engine {
 	r := gin.New()
-	v1 := r.Group("/api/v1")
-	authed := v1.Group("")
-	authed.Use(middleware.BearerAuth())
+	authed := r.Group("/api/v1", middleware.BearerAuth())
 	authed.GET("/offerings/:id/sections", h.ListOfferingSections)
 	return r
-}
-
-func makeBearerToken(seed byte) (string, middleware.SessionDigest) {
-	raw := make([]byte, 32)
-	for i := range raw {
-		raw[i] = seed + byte(i)
-	}
-	token := base64.RawURLEncoding.EncodeToString(raw)
-	digest := middleware.SessionDigest(sha256.Sum256(raw))
-	return token, digest
-}
-
-func decodeErrorBody(t *testing.T, body []byte) httpx.ErrorResponse {
-	t.Helper()
-	var resp httpx.ErrorResponse
-	if err := json.Unmarshal(body, &resp); err != nil {
-		t.Fatalf("unmarshal error response %q: %v", string(body), err)
-	}
-	return resp
 }
 
 func TestListOfferingSectionsValidationErrors(t *testing.T) {
 	token, _ := makeBearerToken(3)
 	called := false
-	repo := NewRepository(&fakeQuerier{
+	schedDAO := dao.NewSchedulingDAO(&fakeQuerier{
 		classOptionsFn: func(context.Context, database.ClassOptionsParams) ([]database.SchedulingRegistrationOption, error) {
 			called = true
 			return nil, nil
 		},
 	})
-	r := newTestRouter(NewHandler(NewService(repo)))
+	r := newSchedulingTestRouter(NewSchedulingHandler(service.NewSchedulingService(schedDAO)))
 
 	cases := []struct {
 		name string
@@ -108,8 +71,8 @@ func TestListOfferingSectionsValidationErrors(t *testing.T) {
 
 func TestListOfferingSectionsUnauthorized(t *testing.T) {
 	t.Run("missing bearer header via middleware returns 401", func(t *testing.T) {
-		repo := NewRepository(&fakeQuerier{})
-		r := newTestRouter(NewHandler(NewService(repo)))
+		schedDAO := dao.NewSchedulingDAO(&fakeQuerier{})
+		r := newSchedulingTestRouter(NewSchedulingHandler(service.NewSchedulingService(schedDAO)))
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/offerings/12/sections", nil)
 		rec := httptest.NewRecorder()
@@ -124,8 +87,8 @@ func TestListOfferingSectionsUnauthorized(t *testing.T) {
 	})
 
 	t.Run("missing session digest in context returns 401", func(t *testing.T) {
-		repo := NewRepository(&fakeQuerier{})
-		h := NewHandler(NewService(repo))
+		schedDAO := dao.NewSchedulingDAO(&fakeQuerier{})
+		h := NewSchedulingHandler(service.NewSchedulingService(schedDAO))
 		r := gin.New()
 		r.GET("/api/v1/offerings/:id/sections", h.ListOfferingSections)
 
@@ -146,13 +109,13 @@ func TestListOfferingSectionsEmptyReturnsEmptyArray(t *testing.T) {
 	token, expectedDigest := makeBearerToken(5)
 	var gotParams database.ClassOptionsParams
 
-	repo := NewRepository(&fakeQuerier{
+	schedDAO := dao.NewSchedulingDAO(&fakeQuerier{
 		classOptionsFn: func(_ context.Context, arg database.ClassOptionsParams) ([]database.SchedulingRegistrationOption, error) {
 			gotParams = arg
 			return nil, nil
 		},
 	})
-	r := newTestRouter(NewHandler(NewService(repo)))
+	r := newSchedulingTestRouter(NewSchedulingHandler(service.NewSchedulingService(schedDAO)))
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/offerings/44/sections", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -179,7 +142,7 @@ func TestListOfferingSectionsWithAndWithoutLab(t *testing.T) {
 	labEnroll := int32(12)
 	labRem := int32(8)
 
-	repo := NewRepository(&fakeQuerier{
+	schedDAO := dao.NewSchedulingDAO(&fakeQuerier{
 		classOptionsFn: func(_ context.Context, arg database.ClassOptionsParams) ([]database.SchedulingRegistrationOption, error) {
 			if !bytes.Equal(arg.TokenDigest, expectedDigest.Bytes()) || arg.OfferingID != 99 {
 				t.Fatalf("unexpected ClassOptions params: %+v", arg)
@@ -216,7 +179,7 @@ func TestListOfferingSectionsWithAndWithoutLab(t *testing.T) {
 			}, nil
 		},
 	})
-	r := newTestRouter(NewHandler(NewService(repo)))
+	r := newSchedulingTestRouter(NewSchedulingHandler(service.NewSchedulingService(schedDAO)))
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/offerings/99/sections", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -297,13 +260,13 @@ func TestListOfferingSectionsErrorsAndRetry(t *testing.T) {
 
 	t.Run("pg 42501 maps to 403 without retry", func(t *testing.T) {
 		var attempts int
-		repo := NewRepository(&fakeQuerier{
+		schedDAO := dao.NewSchedulingDAO(&fakeQuerier{
 			classOptionsFn: func(context.Context, database.ClassOptionsParams) ([]database.SchedulingRegistrationOption, error) {
 				attempts++
 				return nil, &pgconn.PgError{Code: "42501", Message: "permission denied"}
 			},
 		})
-		r := newTestRouter(NewHandler(NewService(repo)))
+		r := newSchedulingTestRouter(NewSchedulingHandler(service.NewSchedulingService(schedDAO)))
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/offerings/10/sections", nil)
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -322,12 +285,12 @@ func TestListOfferingSectionsErrorsAndRetry(t *testing.T) {
 	})
 
 	t.Run("pg 28000 maps to 401", func(t *testing.T) {
-		repo := NewRepository(&fakeQuerier{
+		schedDAO := dao.NewSchedulingDAO(&fakeQuerier{
 			classOptionsFn: func(context.Context, database.ClassOptionsParams) ([]database.SchedulingRegistrationOption, error) {
 				return nil, &pgconn.PgError{Code: "28000", Message: "invalid session"}
 			},
 		})
-		r := newTestRouter(NewHandler(NewService(repo)))
+		r := newSchedulingTestRouter(NewSchedulingHandler(service.NewSchedulingService(schedDAO)))
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/offerings/10/sections", nil)
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -344,7 +307,7 @@ func TestListOfferingSectionsErrorsAndRetry(t *testing.T) {
 
 	t.Run("pg 40001 retries up to 3 attempts and succeeds", func(t *testing.T) {
 		var attempts int
-		repo := NewRepository(&fakeQuerier{
+		schedDAO := dao.NewSchedulingDAO(&fakeQuerier{
 			classOptionsFn: func(context.Context, database.ClassOptionsParams) ([]database.SchedulingRegistrationOption, error) {
 				attempts++
 				if attempts < 3 {
@@ -363,7 +326,7 @@ func TestListOfferingSectionsErrorsAndRetry(t *testing.T) {
 				}, nil
 			},
 		})
-		r := newTestRouter(NewHandler(NewService(repo)))
+		r := newSchedulingTestRouter(NewSchedulingHandler(service.NewSchedulingService(schedDAO)))
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/offerings/10/sections", nil)
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -380,13 +343,13 @@ func TestListOfferingSectionsErrorsAndRetry(t *testing.T) {
 
 	t.Run("pg 40001 stops after 3 attempts and maps to 409", func(t *testing.T) {
 		var attempts int
-		repo := NewRepository(&fakeQuerier{
+		schedDAO := dao.NewSchedulingDAO(&fakeQuerier{
 			classOptionsFn: func(context.Context, database.ClassOptionsParams) ([]database.SchedulingRegistrationOption, error) {
 				attempts++
 				return nil, &pgconn.PgError{Code: "40001", Message: "could not serialize access"}
 			},
 		})
-		r := newTestRouter(NewHandler(NewService(repo)))
+		r := newSchedulingTestRouter(NewSchedulingHandler(service.NewSchedulingService(schedDAO)))
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/offerings/10/sections", nil)
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -405,16 +368,16 @@ func TestListOfferingSectionsErrorsAndRetry(t *testing.T) {
 	})
 }
 
-func TestServiceValidatesOfferingID(t *testing.T) {
+func TestSchedulingServiceValidatesOfferingID(t *testing.T) {
 	_, digest := makeBearerToken(1)
 	called := false
-	repo := NewRepository(&fakeQuerier{
+	schedDAO := dao.NewSchedulingDAO(&fakeQuerier{
 		classOptionsFn: func(context.Context, database.ClassOptionsParams) ([]database.SchedulingRegistrationOption, error) {
 			called = true
 			return nil, nil
 		},
 	})
-	svc := NewService(repo)
+	svc := service.NewSchedulingService(schedDAO)
 
 	_, err := svc.ListClassOptions(context.Background(), digest, 0)
 	if !errors.Is(err, httpx.ErrInvalidRequest) {

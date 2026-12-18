@@ -1,10 +1,8 @@
-package registration
+package handler
 
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -12,9 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"course-registration-system/internal/dao"
 	"course-registration-system/internal/database"
+	"course-registration-system/internal/entity"
 	"course-registration-system/internal/httpx"
 	"course-registration-system/internal/middleware"
+	"course-registration-system/internal/service"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
@@ -22,128 +23,9 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-func init() {
-	gin.SetMode(gin.TestMode)
-}
-
-type fakeQuerier struct {
-	database.Querier
-	cancelEnrollmentFn    func(ctx context.Context, arg database.CancelEnrollmentParams) error
-	underfilledSectionsFn func(ctx context.Context, arg database.UnderfilledSectionsParams) ([]database.SchedulingUnderfilledSection, error)
-	reviewCorequisitesFn  func(ctx context.Context, arg database.ReviewCorequisitesParams) ([]database.RegistrationCorequisiteReview, error)
-	cancelUnderfilledFn   func(ctx context.Context, arg database.CancelUnderfilledParams) (int32, error)
-}
-
-func (q *fakeQuerier) CancelEnrollment(ctx context.Context, arg database.CancelEnrollmentParams) error {
-	if q.cancelEnrollmentFn == nil {
-		return errors.New("unexpected CancelEnrollment call")
-	}
-	return q.cancelEnrollmentFn(ctx, arg)
-}
-
-func (q *fakeQuerier) UnderfilledSections(ctx context.Context, arg database.UnderfilledSectionsParams) ([]database.SchedulingUnderfilledSection, error) {
-	if q.underfilledSectionsFn == nil {
-		return nil, errors.New("unexpected UnderfilledSections call")
-	}
-	return q.underfilledSectionsFn(ctx, arg)
-}
-
-func (q *fakeQuerier) ReviewCorequisites(ctx context.Context, arg database.ReviewCorequisitesParams) ([]database.RegistrationCorequisiteReview, error) {
-	if q.reviewCorequisitesFn == nil {
-		return nil, errors.New("unexpected ReviewCorequisites call")
-	}
-	return q.reviewCorequisitesFn(ctx, arg)
-}
-
-func (q *fakeQuerier) CancelUnderfilled(ctx context.Context, arg database.CancelUnderfilledParams) (int32, error) {
-	if q.cancelUnderfilledFn == nil {
-		return 0, errors.New("unexpected CancelUnderfilled call")
-	}
-	return q.cancelUnderfilledFn(ctx, arg)
-}
-
-type fakeDB struct {
-	queryRowFn func(ctx context.Context, sql string, args ...any) pgx.Row
-	queryFn    func(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
-
-func (d *fakeDB) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
-	return pgconn.CommandTag{}, errors.New("unexpected Exec call")
-}
-
-func (d *fakeDB) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	if d.queryFn == nil {
-		return nil, errors.New("unexpected Query call")
-	}
-	return d.queryFn(ctx, sql, args...)
-}
-
-func (d *fakeDB) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	if d.queryRowFn == nil {
-		return fakeRow{scanFn: func(...any) error { return errors.New("unexpected QueryRow call") }}
-	}
-	return d.queryRowFn(ctx, sql, args...)
-}
-
-type fakeRow struct {
-	scanFn func(dest ...any) error
-}
-
-func (r fakeRow) Scan(dest ...any) error {
-	return r.scanFn(dest...)
-}
-
-type fakeRows struct {
-	pgx.Rows
-	rows   [][]any
-	idx    int
-	err    error
-	closed bool
-}
-
-func (r *fakeRows) Close() {
-	r.closed = true
-}
-
-func (r *fakeRows) Err() error {
-	return r.err
-}
-
-func (r *fakeRows) Next() bool {
-	if r.idx >= len(r.rows) {
-		return false
-	}
-	r.idx++
-	return true
-}
-
-func (r *fakeRows) Scan(dest ...any) error {
-	row := r.rows[r.idx-1]
-	if len(dest) != len(row) {
-		return errors.New("column count mismatch in fakeRows.Scan")
-	}
-	for i := range dest {
-		switch d := dest[i].(type) {
-		case *int64:
-			*d = row[i].(int64)
-		case **int64:
-			*d = row[i].(*int64)
-		case *int16:
-			*d = row[i].(int16)
-		case *string:
-			*d = row[i].(string)
-		default:
-			return errors.New("unsupported scan destination in fakeRows.Scan")
-		}
-	}
-	return nil
-}
-
-func newTestRouter(h *Handler) *gin.Engine {
+func newRegistrationTestRouter(h *RegistrationHandler) *gin.Engine {
 	r := gin.New()
-	v1 := r.Group("/api/v1")
-	authed := v1.Group("")
-	authed.Use(middleware.BearerAuth())
+	authed := r.Group("/api/v1", middleware.BearerAuth())
 	authed.POST("/registrations", h.RequestSection)
 	authed.POST("/registrations/cancel", h.CancelEnrollment)
 	authed.GET("/enrollments", h.ListMyEnrollments)
@@ -153,28 +35,9 @@ func newTestRouter(h *Handler) *gin.Engine {
 	return r
 }
 
-func makeBearerToken(seed byte) (string, middleware.SessionDigest) {
-	raw := make([]byte, 32)
-	for i := range raw {
-		raw[i] = seed + byte(i)
-	}
-	token := base64.RawURLEncoding.EncodeToString(raw)
-	digest := middleware.SessionDigest(sha256.Sum256(raw))
-	return token, digest
-}
-
-func decodeErrorBody(t *testing.T, body []byte) httpx.ErrorResponse {
-	t.Helper()
-	var resp httpx.ErrorResponse
-	if err := json.Unmarshal(body, &resp); err != nil {
-		t.Fatalf("unmarshal error response %q: %v", string(body), err)
-	}
-	return resp
-}
-
 func TestRequestSection(t *testing.T) {
 	t.Run("missing bearer header returns 401", func(t *testing.T) {
-		r := newTestRouter(NewHandler(NewService(NewRepository(&fakeQuerier{}, &fakeDB{}))))
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(&fakeQuerier{}, &fakeDBTX{}))))
 
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/registrations", bytes.NewBufferString(`{"section_id":10}`))
 		rec := httptest.NewRecorder()
@@ -189,7 +52,7 @@ func TestRequestSection(t *testing.T) {
 	})
 
 	t.Run("missing session digest in context returns 401", func(t *testing.T) {
-		h := NewHandler(NewService(NewRepository(&fakeQuerier{}, &fakeDB{})))
+		h := NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(&fakeQuerier{}, &fakeDBTX{})))
 		r := gin.New()
 		r.POST("/api/v1/registrations", h.RequestSection)
 
@@ -205,13 +68,13 @@ func TestRequestSection(t *testing.T) {
 	t.Run("validation rejects unknown student_id and non-positive IDs", func(t *testing.T) {
 		token, _ := makeBearerToken(1)
 		called := false
-		db := &fakeDB{
+		db := &fakeDBTX{
 			queryRowFn: func(context.Context, string, ...any) pgx.Row {
 				called = true
 				return fakeRow{scanFn: func(...any) error { return nil }}
 			},
 		}
-		r := newTestRouter(NewHandler(NewService(NewRepository(&fakeQuerier{}, db))))
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(&fakeQuerier{}, db))))
 
 		cases := []struct {
 			name string
@@ -254,7 +117,7 @@ func TestRequestSection(t *testing.T) {
 		var gotSQL string
 		var gotArgs []any
 
-		db := &fakeDB{
+		db := &fakeDBTX{
 			queryRowFn: func(_ context.Context, sql string, args ...any) pgx.Row {
 				gotSQL = sql
 				gotArgs = args
@@ -272,7 +135,7 @@ func TestRequestSection(t *testing.T) {
 				}
 			},
 		}
-		r := newTestRouter(NewHandler(NewService(NewRepository(&fakeQuerier{}, db))))
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(&fakeQuerier{}, db))))
 
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/registrations", bytes.NewBufferString(`{"section_id":201,"lab_id":301,"existing_id":777}`))
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -313,7 +176,7 @@ func TestRequestSection(t *testing.T) {
 		token, _ := makeBearerToken(3)
 		var gotArgs []any
 
-		db := &fakeDB{
+		db := &fakeDBTX{
 			queryRowFn: func(_ context.Context, _ string, args ...any) pgx.Row {
 				gotArgs = args
 				return fakeRow{
@@ -329,7 +192,7 @@ func TestRequestSection(t *testing.T) {
 				}
 			},
 		}
-		r := newTestRouter(NewHandler(NewService(NewRepository(&fakeQuerier{}, db))))
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(&fakeQuerier{}, db))))
 
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/registrations", bytes.NewBufferString(`{"section_id":202}`))
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -404,13 +267,13 @@ func TestRequestSection(t *testing.T) {
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				attempts := 0
-				db := &fakeDB{
+				db := &fakeDBTX{
 					queryRowFn: func(context.Context, string, ...any) pgx.Row {
 						attempts++
 						return fakeRow{scanFn: func(...any) error { return tc.pgErr }}
 					},
 				}
-				r := newTestRouter(NewHandler(NewService(NewRepository(&fakeQuerier{}, db))))
+				r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(&fakeQuerier{}, db))))
 
 				req := httptest.NewRequest(http.MethodPost, "/api/v1/registrations", bytes.NewBufferString(`{"section_id":201}`))
 				req.Header.Set("Authorization", "Bearer "+token)
@@ -441,7 +304,7 @@ func TestCancelEnrollment(t *testing.T) {
 				return nil
 			},
 		}
-		r := newTestRouter(NewHandler(NewService(NewRepository(q, &fakeDB{}))))
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(q, &fakeDBTX{}))))
 
 		for _, body := range []string{`{"enrollment_id":0}`, `{"enrollment_id":-9}`, `{"enrollment_id":1,"extra":true}`, ``} {
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/registrations/cancel", bytes.NewBufferString(body))
@@ -467,7 +330,7 @@ func TestCancelEnrollment(t *testing.T) {
 				return nil
 			},
 		}
-		r := newTestRouter(NewHandler(NewService(NewRepository(q, &fakeDB{}))))
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(q, &fakeDBTX{}))))
 
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/registrations/cancel", bytes.NewBufferString(`{"enrollment_id":88}`))
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -495,7 +358,7 @@ func TestCancelEnrollment(t *testing.T) {
 					return &pgconn.PgError{Code: code, Message: "conflict"}
 				},
 			}
-			r := newTestRouter(NewHandler(NewService(NewRepository(q, &fakeDB{}))))
+			r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(q, &fakeDBTX{}))))
 
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/registrations/cancel", bytes.NewBufferString(`{"enrollment_id":88}`))
 			req.Header.Set("Authorization", "Bearer "+token)
@@ -516,13 +379,13 @@ func TestListMyEnrollments(t *testing.T) {
 	t.Run("missing or non-positive semester_id returns 400", func(t *testing.T) {
 		token, _ := makeBearerToken(8)
 		called := false
-		db := &fakeDB{
+		db := &fakeDBTX{
 			queryFn: func(context.Context, string, ...any) (pgx.Rows, error) {
 				called = true
 				return nil, nil
 			},
 		}
-		r := newTestRouter(NewHandler(NewService(NewRepository(&fakeQuerier{}, db))))
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(&fakeQuerier{}, db))))
 
 		for _, target := range []string{"/api/v1/enrollments", "/api/v1/enrollments?semester_id=0", "/api/v1/enrollments?semester_id=-2", "/api/v1/enrollments?semester_id=abc"} {
 			req := httptest.NewRequest(http.MethodGet, target, nil)
@@ -543,13 +406,13 @@ func TestListMyEnrollments(t *testing.T) {
 		token, expectedDigest := makeBearerToken(9)
 		var gotArgs []any
 		rows := &fakeRows{}
-		db := &fakeDB{
+		db := &fakeDBTX{
 			queryFn: func(_ context.Context, _ string, args ...any) (pgx.Rows, error) {
 				gotArgs = args
 				return rows, nil
 			},
 		}
-		r := newTestRouter(NewHandler(NewService(NewRepository(&fakeQuerier{}, db))))
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(&fakeQuerier{}, db))))
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/enrollments?semester_id=5", nil)
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -574,7 +437,7 @@ func TestListMyEnrollments(t *testing.T) {
 		token, _ := makeBearerToken(10)
 		labID := int64(401)
 		attempts := 0
-		db := &fakeDB{
+		db := &fakeDBTX{
 			queryFn: func(context.Context, string, ...any) (pgx.Rows, error) {
 				attempts++
 				if attempts == 1 {
@@ -591,7 +454,7 @@ func TestListMyEnrollments(t *testing.T) {
 				}, nil
 			},
 		}
-		r := newTestRouter(NewHandler(NewService(NewRepository(&fakeQuerier{}, db))))
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(&fakeQuerier{}, db))))
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/enrollments?semester_id=5", nil)
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -618,13 +481,13 @@ func TestListMyEnrollments(t *testing.T) {
 		token, _ := makeBearerToken(10)
 
 		attempts := 0
-		db40001 := &fakeDB{
+		db40001 := &fakeDBTX{
 			queryFn: func(context.Context, string, ...any) (pgx.Rows, error) {
 				attempts++
 				return nil, &pgconn.PgError{Code: "40001", Message: "conflict"}
 			},
 		}
-		r := newTestRouter(NewHandler(NewService(NewRepository(&fakeQuerier{}, db40001))))
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(&fakeQuerier{}, db40001))))
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/enrollments?semester_id=5", nil)
 		req.Header.Set("Authorization", "Bearer "+token)
 		rec := httptest.NewRecorder()
@@ -634,13 +497,13 @@ func TestListMyEnrollments(t *testing.T) {
 		}
 
 		attempts42501 := 0
-		db42501 := &fakeDB{
+		db42501 := &fakeDBTX{
 			queryFn: func(context.Context, string, ...any) (pgx.Rows, error) {
 				attempts42501++
 				return nil, &pgconn.PgError{Code: "42501", Message: "forbidden"}
 			},
 		}
-		r2 := newTestRouter(NewHandler(NewService(NewRepository(&fakeQuerier{}, db42501))))
+		r2 := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(&fakeQuerier{}, db42501))))
 		req2 := httptest.NewRequest(http.MethodGet, "/api/v1/enrollments?semester_id=5", nil)
 		req2.Header.Set("Authorization", "Bearer "+token)
 		rec2 := httptest.NewRecorder()
@@ -654,7 +517,7 @@ func TestListMyEnrollments(t *testing.T) {
 func TestListUnderfilledSections(t *testing.T) {
 	t.Run("missing or invalid semester_id returns 400", func(t *testing.T) {
 		token, _ := makeBearerToken(11)
-		r := newTestRouter(NewHandler(NewService(NewRepository(&fakeQuerier{}, &fakeDB{}))))
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(&fakeQuerier{}, &fakeDBTX{}))))
 
 		for _, target := range []string{"/api/v1/registrar/underfilled-sections", "/api/v1/registrar/underfilled-sections?semester_id=0", "/api/v1/registrar/underfilled-sections?semester_id=-1"} {
 			req := httptest.NewRequest(http.MethodGet, target, nil)
@@ -677,7 +540,7 @@ func TestListUnderfilledSections(t *testing.T) {
 				return nil, &pgconn.PgError{Code: "42501", Message: "forbidden"}
 			},
 		}
-		r := newTestRouter(NewHandler(NewService(NewRepository(q, &fakeDB{}))))
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(q, &fakeDBTX{}))))
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/registrar/underfilled-sections?semester_id=5", nil)
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -736,7 +599,7 @@ func TestListUnderfilledSections(t *testing.T) {
 				}, nil
 			},
 		}
-		r := newTestRouter(NewHandler(NewService(NewRepository(q, &fakeDB{}))))
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(q, &fakeDBTX{}))))
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/registrar/underfilled-sections?semester_id=5", nil)
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -774,7 +637,7 @@ func TestListUnderfilledSections(t *testing.T) {
 				return nil, nil
 			},
 		}
-		r := newTestRouter(NewHandler(NewService(NewRepository(q, &fakeDB{}))))
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(q, &fakeDBTX{}))))
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/registrar/underfilled-sections?semester_id=5", nil)
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -790,7 +653,7 @@ func TestListUnderfilledSections(t *testing.T) {
 func TestListCorequisiteReviews(t *testing.T) {
 	t.Run("missing or invalid semester_id returns 400", func(t *testing.T) {
 		token, _ := makeBearerToken(14)
-		r := newTestRouter(NewHandler(NewService(NewRepository(&fakeQuerier{}, &fakeDB{}))))
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(&fakeQuerier{}, &fakeDBTX{}))))
 
 		for _, target := range []string{"/api/v1/registrar/corequisite-reviews", "/api/v1/registrar/corequisite-reviews?semester_id=0", "/api/v1/registrar/corequisite-reviews?semester_id=-5"} {
 			req := httptest.NewRequest(http.MethodGet, target, nil)
@@ -811,7 +674,7 @@ func TestListCorequisiteReviews(t *testing.T) {
 				return nil, &pgconn.PgError{Code: "42501", Message: "forbidden"}
 			},
 		}
-		r := newTestRouter(NewHandler(NewService(NewRepository(q, &fakeDB{}))))
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(q, &fakeDBTX{}))))
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/registrar/corequisite-reviews?semester_id=5", nil)
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -858,7 +721,7 @@ func TestListCorequisiteReviews(t *testing.T) {
 				}, nil
 			},
 		}
-		r := newTestRouter(NewHandler(NewService(NewRepository(q, &fakeDB{}))))
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(q, &fakeDBTX{}))))
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/registrar/corequisite-reviews?semester_id=5", nil)
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -922,7 +785,7 @@ func TestListCorequisiteReviews(t *testing.T) {
 				return nil, nil
 			},
 		}
-		r := newTestRouter(NewHandler(NewService(NewRepository(q, &fakeDB{}))))
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(q, &fakeDBTX{}))))
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/registrar/corequisite-reviews?semester_id=5", nil)
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -945,7 +808,7 @@ func TestCancelUnderfilledSection(t *testing.T) {
 				return 0, nil
 			},
 		}
-		r := newTestRouter(NewHandler(NewService(NewRepository(q, &fakeDB{}))))
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(q, &fakeDBTX{}))))
 
 		cases := []string{
 			`{"section_id":0,"reason":"underfilled"}`,
@@ -983,7 +846,7 @@ func TestCancelUnderfilledSection(t *testing.T) {
 				return 7, nil
 			},
 		}
-		r := newTestRouter(NewHandler(NewService(NewRepository(q, &fakeDB{}))))
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(q, &fakeDBTX{}))))
 
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/registrar/cancel-section", bytes.NewBufferString(`{"section_id":201,"reason":"  below minimum  "}`))
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -1013,7 +876,7 @@ func TestCancelUnderfilledSection(t *testing.T) {
 				return 0, &pgconn.PgError{Code: "40001", Message: "count changed"}
 			},
 		}
-		r := newTestRouter(NewHandler(NewService(NewRepository(q, &fakeDB{}))))
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(q, &fakeDBTX{}))))
 
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/registrar/cancel-section", bytes.NewBufferString(`{"section_id":201,"reason":"below minimum"}`))
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -1032,21 +895,21 @@ func TestCancelUnderfilledSection(t *testing.T) {
 	})
 }
 
-func TestServiceValidation(t *testing.T) {
+func TestRegistrationServiceValidation(t *testing.T) {
 	_, digest := makeBearerToken(20)
-	svc := NewService(NewRepository(&fakeQuerier{}, &fakeDB{}))
+	svc := service.NewRegistrationService(dao.NewRegistrationDAO(&fakeQuerier{}, &fakeDBTX{}))
 	ctx := context.Background()
 
-	zeroLab := LabID(0)
-	zeroExisting := EnrollmentID(0)
+	zeroLab := entity.LabID(0)
+	zeroExisting := entity.EnrollmentID(0)
 
-	if _, err := svc.RequestSection(ctx, digest, RequestSectionInput{SectionID: 0}); !errors.Is(err, httpx.ErrInvalidRequest) {
+	if _, err := svc.RequestSection(ctx, digest, entity.RequestSectionInput{SectionID: 0}); !errors.Is(err, httpx.ErrInvalidRequest) {
 		t.Fatalf("RequestSection zero section: got %v, want ErrInvalidRequest", err)
 	}
-	if _, err := svc.RequestSection(ctx, digest, RequestSectionInput{SectionID: 1, LabID: &zeroLab}); !errors.Is(err, httpx.ErrInvalidRequest) {
+	if _, err := svc.RequestSection(ctx, digest, entity.RequestSectionInput{SectionID: 1, LabID: &zeroLab}); !errors.Is(err, httpx.ErrInvalidRequest) {
 		t.Fatalf("RequestSection zero lab: got %v, want ErrInvalidRequest", err)
 	}
-	if _, err := svc.RequestSection(ctx, digest, RequestSectionInput{SectionID: 1, ExistingID: &zeroExisting}); !errors.Is(err, httpx.ErrInvalidRequest) {
+	if _, err := svc.RequestSection(ctx, digest, entity.RequestSectionInput{SectionID: 1, ExistingID: &zeroExisting}); !errors.Is(err, httpx.ErrInvalidRequest) {
 		t.Fatalf("RequestSection zero existing: got %v, want ErrInvalidRequest", err)
 	}
 	if err := svc.CancelEnrollment(ctx, digest, 0); !errors.Is(err, httpx.ErrInvalidRequest) {
@@ -1061,10 +924,10 @@ func TestServiceValidation(t *testing.T) {
 	if _, err := svc.ListCorequisiteReviews(ctx, digest, 0); !errors.Is(err, httpx.ErrInvalidRequest) {
 		t.Fatalf("ListCorequisiteReviews zero semester: got %v, want ErrInvalidRequest", err)
 	}
-	if _, err := svc.CancelUnderfilled(ctx, digest, CancelUnderfilledInput{SectionID: 0, Reason: "ok"}); !errors.Is(err, httpx.ErrInvalidRequest) {
+	if _, err := svc.CancelUnderfilled(ctx, digest, entity.CancelUnderfilledInput{SectionID: 0, Reason: "ok"}); !errors.Is(err, httpx.ErrInvalidRequest) {
 		t.Fatalf("CancelUnderfilled zero section: got %v, want ErrInvalidRequest", err)
 	}
-	if _, err := svc.CancelUnderfilled(ctx, digest, CancelUnderfilledInput{SectionID: 1, Reason: "  \t "}); !errors.Is(err, httpx.ErrInvalidRequest) {
+	if _, err := svc.CancelUnderfilled(ctx, digest, entity.CancelUnderfilledInput{SectionID: 1, Reason: "  \t "}); !errors.Is(err, httpx.ErrInvalidRequest) {
 		t.Fatalf("CancelUnderfilled blank reason: got %v, want ErrInvalidRequest", err)
 	}
 }

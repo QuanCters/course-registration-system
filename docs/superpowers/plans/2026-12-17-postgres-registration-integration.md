@@ -1,5 +1,7 @@
 # PostgreSQL Course Registration Integration Implementation Plan
 
+> **Historical note (2026-12-18):** Kế hoạch bên dưới phản ánh cấu trúc triển khai ban đầu ngày 2026-12-17 (`internal/modules/{iam,scheduling,registration}`, `internal/server/router.go`, `compose.yaml`). Sau đợt refactor ngày 2026-12-18, bố cục mã nguồn hiện hành được chuẩn hóa trong [AGENTS.md](file:///home/quan/workspace/personal/projects/course-registration-system/AGENTS.md) (`internal/{entity,dao,service,admin,handler,router,server}`, `web/`, `docker/`).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Tích hợp toàn bộ mô hình 8 PostgreSQL schema và 11 hàm `api.*` từ `dang_ky_hoc_phan_go_postgresql` vào kiến trúc Go/Gin modular monolith của `course-registration-system`, với 10 HTTP endpoint dưới `/api/v1`, tách biệt 2 pool runtime (`reg_app`, `reg_auth`), chuẩn hóa lỗi/logging/middleware, và bộ kiểm thử unit/integration/load đầy đủ trên PostgreSQL 19.

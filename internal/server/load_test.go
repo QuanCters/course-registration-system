@@ -22,10 +22,6 @@ import (
 	"time"
 
 	"course-registration-system/internal/database"
-	"course-registration-system/internal/handler"
-	"course-registration-system/internal/modules/iam"
-	"course-registration-system/internal/modules/registration"
-	"course-registration-system/internal/modules/scheduling"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
@@ -76,24 +72,12 @@ func TestBurst(t *testing.T) {
 	appStore := database.NewStore(appPool)
 	authStore := database.NewStore(authPool)
 
-	iamRepo := iam.NewRepository(iam.RepositoryDeps{
-		AuthDB:      authStore.DB(),
-		AuthQuerier: authStore.Queries(),
-		AppQuerier:  appStore.Queries(),
-	})
-	iamSvc := iam.NewService(iamRepo, 4)
-	schedulingSvc := scheduling.NewService(scheduling.NewRepository(appStore.Queries()))
-	registrationSvc := registration.NewService(registration.NewRepository(appStore.Queries(), appStore.DB()))
-
 	gin.SetMode(gin.ReleaseMode)
-	router := NewRouter(RouterDeps{
+	router := NewHandler(appStore, authStore, Options{
 		Logger:              slog.New(slog.NewTextHandler(io.Discard, nil)),
+		MaxPasswordHashes:   4,
 		LoginRateLimitRPS:   0,
 		LoginRateLimitBurst: 0,
-		Health:              handler.NewHealthHandler(appStore, authStore),
-		IAM:                 iam.NewHandler(iamSvc),
-		Scheduling:          scheduling.NewHandler(schedulingSvc),
-		Registration:        registration.NewHandler(registrationSvc),
 	})
 
 	classes := n / 100

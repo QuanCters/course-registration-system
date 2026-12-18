@@ -1,4 +1,4 @@
-package server
+package router
 
 import (
 	"bytes"
@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"course-registration-system/internal/admin"
+	"course-registration-system/internal/entity"
 	"course-registration-system/internal/handler"
 	"course-registration-system/internal/httpx"
 	"course-registration-system/internal/middleware"
-	"course-registration-system/internal/modules/iam"
-	"course-registration-system/internal/modules/registration"
-	"course-registration-system/internal/modules/scheduling"
+	"course-registration-system/internal/service"
 
 	"github.com/gin-gonic/gin"
 )
@@ -37,18 +37,18 @@ func (s stubDBPinger) Ping(context.Context) error {
 }
 
 type stubIAMStore struct {
-	material iam.LoginMaterial
+	material entity.LoginMaterial
 	loginErr error
 }
 
-func (s stubIAMStore) LoginMaterial(context.Context, string) (iam.LoginMaterial, error) {
+func (s stubIAMStore) LoginMaterial(context.Context, string) (entity.LoginMaterial, error) {
 	if s.loginErr != nil {
-		return iam.LoginMaterial{}, s.loginErr
+		return entity.LoginMaterial{}, s.loginErr
 	}
 	return s.material, nil
 }
 
-func (s stubIAMStore) OpenSession(context.Context, iam.UserID, iam.AuthVersion, []byte) (time.Time, error) {
+func (s stubIAMStore) OpenSession(context.Context, entity.UserID, entity.AuthVersion, []byte) (time.Time, error) {
 	return time.Now().Add(time.Hour).UTC(), nil
 }
 
@@ -56,51 +56,53 @@ func (s stubIAMStore) Logout(context.Context, middleware.SessionDigest) error {
 	return nil
 }
 
-func (s stubIAMStore) SetRole(context.Context, middleware.SessionDigest, iam.UserID, iam.RoleCode, bool) error {
+func (s stubIAMStore) SetRole(context.Context, middleware.SessionDigest, entity.UserID, entity.RoleCode, bool) error {
 	return nil
 }
 
 type stubSchedulingStore struct{}
 
-func (stubSchedulingStore) ListClassOptions(context.Context, middleware.SessionDigest, scheduling.OfferingID) ([]scheduling.ClassOption, error) {
+func (stubSchedulingStore) ListClassOptions(context.Context, middleware.SessionDigest, entity.OfferingID) ([]entity.ClassOption, error) {
 	return nil, nil
 }
 
 type stubRegistrationStore struct{}
 
-func (stubRegistrationStore) RequestSection(context.Context, middleware.SessionDigest, registration.RequestSectionInput) (registration.Receipt, error) {
-	return registration.Receipt{Accepted: true, ResultCode: "enrolled"}, nil
+func (stubRegistrationStore) RequestSection(context.Context, middleware.SessionDigest, entity.RequestSectionInput) (entity.Receipt, error) {
+	return entity.Receipt{Accepted: true, ResultCode: "enrolled"}, nil
 }
 
-func (stubRegistrationStore) CancelEnrollment(context.Context, middleware.SessionDigest, registration.EnrollmentID) error {
+func (stubRegistrationStore) CancelEnrollment(context.Context, middleware.SessionDigest, entity.EnrollmentID) error {
 	return nil
 }
 
-func (stubRegistrationStore) ListMyEnrollments(context.Context, middleware.SessionDigest, registration.SemesterID) ([]registration.Enrollment, error) {
+func (stubRegistrationStore) ListMyEnrollments(context.Context, middleware.SessionDigest, entity.SemesterID) ([]entity.Enrollment, error) {
 	return nil, nil
 }
 
-func (stubRegistrationStore) ListUnderfilledSections(context.Context, middleware.SessionDigest, registration.SemesterID) ([]registration.UnderfilledSection, error) {
+func (stubRegistrationStore) ListUnderfilledSections(context.Context, middleware.SessionDigest, entity.SemesterID) ([]entity.UnderfilledSection, error) {
 	return nil, nil
 }
 
-func (stubRegistrationStore) ListCorequisiteReviews(context.Context, middleware.SessionDigest, registration.SemesterID) ([]registration.CorequisiteReview, error) {
+func (stubRegistrationStore) ListCorequisiteReviews(context.Context, middleware.SessionDigest, entity.SemesterID) ([]entity.CorequisiteReview, error) {
 	return nil, nil
 }
 
-func (stubRegistrationStore) CancelUnderfilled(context.Context, middleware.SessionDigest, registration.CancelUnderfilledInput) (int32, error) {
+func (stubRegistrationStore) CancelUnderfilled(context.Context, middleware.SessionDigest, entity.CancelUnderfilledInput) (int32, error) {
 	return 0, nil
 }
 
-func newTestRouterDeps(pingers ...handler.DBPinger) RouterDeps {
-	return RouterDeps{
+func newTestRouterDeps(pingers ...handler.DBPinger) Deps {
+	iamStore := stubIAMStore{loginErr: entity.ErrInvalidCredentials}
+	return Deps{
 		Logger:              slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil)),
 		LoginRateLimitRPS:   20,
 		LoginRateLimitBurst: 40,
 		Health:              handler.NewHealthHandler(pingers...),
-		IAM:                 iam.NewHandler(iam.NewService(stubIAMStore{loginErr: iam.ErrInvalidCredentials}, 1)),
-		Scheduling:          scheduling.NewHandler(scheduling.NewService(stubSchedulingStore{})),
-		Registration:        registration.NewHandler(registration.NewService(stubRegistrationStore{})),
+		IAM:                 handler.NewIAMHandler(service.NewIAMService(iamStore, 1)),
+		Admin:               admin.NewHandler(admin.NewService(iamStore)),
+		Scheduling:          handler.NewSchedulingHandler(service.NewSchedulingService(stubSchedulingStore{})),
+		Registration:        handler.NewRegistrationHandler(service.NewRegistrationService(stubRegistrationStore{})),
 	}
 }
 
@@ -127,7 +129,7 @@ func assertJSONBody(t *testing.T, response *httptest.ResponseRecorder, wantStatu
 }
 
 func TestRouterResponses(t *testing.T) {
-	router := NewRouter(newTestRouterDeps(stubDBPinger{}, stubDBPinger{}))
+	r := New(newTestRouterDeps(stubDBPinger{}, stubDBPinger{}))
 	for _, tc := range []struct {
 		name   string
 		method string
@@ -142,7 +144,7 @@ func TestRouterResponses(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			response := httptest.NewRecorder()
-			router.ServeHTTP(response, httptest.NewRequest(tc.method, tc.path, nil))
+			r.ServeHTTP(response, httptest.NewRequest(tc.method, tc.path, nil))
 			assertJSONBody(t, response, tc.status, tc.body)
 		})
 	}
@@ -190,10 +192,10 @@ func TestRouterHealthDualPools(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			router := NewRouter(newTestRouterDeps(tc.pingers...))
+			r := New(newTestRouterDeps(tc.pingers...))
 			for _, path := range []string{"/health", "/api/v1/health"} {
 				response := httptest.NewRecorder()
-				router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+				r.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
 				assertJSONBody(t, response, tc.status, tc.body)
 			}
 		})
@@ -201,26 +203,26 @@ func TestRouterHealthDualPools(t *testing.T) {
 }
 
 func TestRouterAPIV1RoutesAndAuth(t *testing.T) {
-	hash, err := iam.PasswordHash("secret-pass")
+	hash, err := service.PasswordHash("secret-pass")
 	if err != nil {
 		t.Fatal(err)
 	}
 	deps := newTestRouterDeps(stubDBPinger{}, stubDBPinger{})
-	deps.IAM = iam.NewHandler(iam.NewService(stubIAMStore{
-		material: iam.LoginMaterial{
+	deps.IAM = handler.NewIAMHandler(service.NewIAMService(stubIAMStore{
+		material: entity.LoginMaterial{
 			UserID:       1,
 			PasswordHash: hash,
 			AuthVersion:  1,
 		},
 	}, 2))
-	router := NewRouter(deps)
+	r := New(deps)
 
 	// Public login route is NOT blocked by BearerAuth.
 	t.Run("public login succeeds without bearer token", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/login", strings.NewReader(`{"username":"student1","password":"secret-pass"}`))
 		req.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
-		router.ServeHTTP(response, req)
+		r.ServeHTTP(response, req)
 		if response.Code != http.StatusOK {
 			t.Fatalf("status = %d, want %d (body: %s)", response.Code, http.StatusOK, response.Body.String())
 		}
@@ -251,7 +253,7 @@ func TestRouterAPIV1RoutesAndAuth(t *testing.T) {
 	for _, tc := range protectedRoutes {
 		t.Run("unauthenticated "+tc.name, func(t *testing.T) {
 			response := httptest.NewRecorder()
-			router.ServeHTTP(response, httptest.NewRequest(tc.method, tc.path, nil))
+			r.ServeHTTP(response, httptest.NewRequest(tc.method, tc.path, nil))
 			assertJSONBody(t, response, http.StatusUnauthorized, wantUnauthorized)
 		})
 	}
@@ -267,7 +269,7 @@ func TestRouterAPIV1RoutesAndAuth(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/logout", nil)
 		req.Header.Set("Authorization", bearer)
 		response := httptest.NewRecorder()
-		router.ServeHTTP(response, req)
+		r.ServeHTTP(response, req)
 		if response.Code != http.StatusNoContent {
 			t.Fatalf("status = %d, want %d", response.Code, http.StatusNoContent)
 		}
@@ -277,7 +279,7 @@ func TestRouterAPIV1RoutesAndAuth(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/offerings/1/sections", nil)
 		req.Header.Set("Authorization", bearer)
 		response := httptest.NewRecorder()
-		router.ServeHTTP(response, req)
+		r.ServeHTTP(response, req)
 		if response.Code != http.StatusOK {
 			t.Fatalf("status = %d, want %d", response.Code, http.StatusOK)
 		}
@@ -288,7 +290,7 @@ func TestRouterAPIV1RoutesAndAuth(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/login", strings.NewReader(oversized))
 		req.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
-		router.ServeHTTP(response, req)
+		r.ServeHTTP(response, req)
 		assertJSONBody(t, response, http.StatusBadRequest, map[string]string{
 			"code":  "invalid_request",
 			"error": "request body exceeds maximum size",
@@ -303,8 +305,8 @@ func TestRouterMiddlewareOrderAndRateLimit(t *testing.T) {
 	deps.LoginRateLimitRPS = 1
 	deps.LoginRateLimitBurst = 1
 
-	router := NewRouter(deps)
-	router.GET("/test-panic", func(c *gin.Context) {
+	r := New(deps)
+	r.GET("/test-panic", func(c *gin.Context) {
 		panic("boom")
 	})
 
@@ -312,7 +314,7 @@ func TestRouterMiddlewareOrderAndRateLimit(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/test-panic", nil)
 		req.Header.Set("X-Request-ID", "req-panic-123")
 		response := httptest.NewRecorder()
-		router.ServeHTTP(response, req)
+		r.ServeHTTP(response, req)
 
 		assertJSONBody(t, response, http.StatusInternalServerError, map[string]string{
 			"code":  "internal_error",
@@ -331,7 +333,7 @@ func TestRouterMiddlewareOrderAndRateLimit(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/login", strings.NewReader(`{}`))
 			req.RemoteAddr = "198.51.100.10:1234"
 			response := httptest.NewRecorder()
-			router.ServeHTTP(response, req)
+			r.ServeHTTP(response, req)
 			if i == 0 && response.Code == http.StatusTooManyRequests {
 				t.Fatalf("first request should not be rate limited")
 			}
@@ -346,8 +348,8 @@ func TestRouterMiddlewareOrderAndRateLimit(t *testing.T) {
 }
 
 func TestRouterIgnoresUntrustedForwardedHeaders(t *testing.T) {
-	router := NewRouter(newTestRouterDeps(stubDBPinger{}, stubDBPinger{}))
-	router.GET("/test-client-ip", func(c *gin.Context) {
+	r := New(newTestRouterDeps(stubDBPinger{}, stubDBPinger{}))
+	r.GET("/test-client-ip", func(c *gin.Context) {
 		c.String(http.StatusOK, c.ClientIP())
 	})
 
@@ -356,7 +358,7 @@ func TestRouterIgnoresUntrustedForwardedHeaders(t *testing.T) {
 	request.Header.Set("X-Forwarded-For", "198.51.100.2")
 	request.Header.Set("X-Real-IP", "198.51.100.3")
 	response := httptest.NewRecorder()
-	router.ServeHTTP(response, request)
+	r.ServeHTTP(response, request)
 	if got := response.Body.String(); got != "192.0.2.1" {
 		t.Fatalf("client IP = %q, want direct peer 192.0.2.1", got)
 	}

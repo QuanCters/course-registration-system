@@ -1,4 +1,4 @@
-package scheduling
+package entity
 
 // OfferingID identifies a course offering record.
 type OfferingID int64

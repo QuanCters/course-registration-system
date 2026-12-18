@@ -1,6 +1,17 @@
-package registration
+package handler
 
-import "time"
+import (
+	"context"
+	"net/http"
+	"time"
+
+	"course-registration-system/internal/entity"
+	"course-registration-system/internal/httpx"
+	"course-registration-system/internal/middleware"
+	"course-registration-system/internal/service"
+
+	"github.com/gin-gonic/gin"
+)
 
 type requestSectionRequest struct {
 	SectionID  int64  `json:"section_id"`
@@ -80,25 +91,148 @@ type cancelUnderfilledResponse struct {
 	Affected int32 `json:"affected"`
 }
 
-func toReceiptResponse(r Receipt) receiptResponse {
+// RegistrationHandler exposes HTTP endpoints for student registration and registrar section workflows.
+type RegistrationHandler struct {
+	svc *service.RegistrationService
+}
+
+// NewRegistrationHandler constructs a registration HTTP handler backed by svc.
+func NewRegistrationHandler(svc *service.RegistrationService) *RegistrationHandler {
+	return &RegistrationHandler{svc: svc}
+}
+
+// RequestSection handles POST /api/v1/registrations.
+func (h *RegistrationHandler) RequestSection(c *gin.Context) {
+	digest, ok := requireSessionDigest(c)
+	if !ok {
+		return
+	}
+
+	var req requestSectionRequest
+	if !httpx.DecodeStrictJSON(c, &req) {
+		return
+	}
+
+	receipt, err := h.svc.RequestSection(c.Request.Context(), digest, entity.RequestSectionInput{
+		SectionID:  entity.SectionID(req.SectionID),
+		LabID:      convertPtr[int64, entity.LabID](req.LabID),
+		ExistingID: convertPtr[int64, entity.EnrollmentID](req.ExistingID),
+	})
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+
+	status := http.StatusConflict
+	if receipt.Accepted {
+		status = http.StatusOK
+	}
+	c.JSON(status, toReceiptResponse(receipt))
+}
+
+// CancelEnrollment handles POST /api/v1/registrations/cancel.
+func (h *RegistrationHandler) CancelEnrollment(c *gin.Context) {
+	digest, ok := requireSessionDigest(c)
+	if !ok {
+		return
+	}
+
+	var req cancelEnrollmentRequest
+	if !httpx.DecodeStrictJSON(c, &req) {
+		return
+	}
+
+	if err := h.svc.CancelEnrollment(c.Request.Context(), digest, entity.EnrollmentID(req.EnrollmentID)); err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+
+	c.Status(http.StatusNoContent)
+}
+
+// ListMyEnrollments handles GET /api/v1/enrollments.
+func (h *RegistrationHandler) ListMyEnrollments(c *gin.Context) {
+	handleSemesterList(c, h.svc.ListMyEnrollments, toMyEnrollmentsResponse)
+}
+
+// ListUnderfilledSections handles GET /api/v1/registrar/underfilled-sections.
+func (h *RegistrationHandler) ListUnderfilledSections(c *gin.Context) {
+	handleSemesterList(c, h.svc.ListUnderfilledSections, toUnderfilledSectionsResponse)
+}
+
+// ListCorequisiteReviews handles GET /api/v1/registrar/corequisite-reviews.
+func (h *RegistrationHandler) ListCorequisiteReviews(c *gin.Context) {
+	handleSemesterList(c, h.svc.ListCorequisiteReviews, toCorequisiteReviewsResponse)
+}
+
+// CancelUnderfilledSection handles POST /api/v1/registrar/cancel-section.
+func (h *RegistrationHandler) CancelUnderfilledSection(c *gin.Context) {
+	digest, ok := requireSessionDigest(c)
+	if !ok {
+		return
+	}
+
+	var req cancelUnderfilledRequest
+	if !httpx.DecodeStrictJSON(c, &req) {
+		return
+	}
+
+	affected, err := h.svc.CancelUnderfilled(c.Request.Context(), digest, entity.CancelUnderfilledInput{
+		SectionID: entity.SectionID(req.SectionID),
+		Reason:    req.Reason,
+	})
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+
+	c.JSON(http.StatusOK, cancelUnderfilledResponse{Affected: affected})
+}
+
+func handleSemesterList[T any, R any](
+	c *gin.Context,
+	fetch func(context.Context, middleware.SessionDigest, entity.SemesterID) ([]T, error),
+	mapResp func([]T) R,
+) {
+	digest, ok := requireSessionDigest(c)
+	if !ok {
+		return
+	}
+
+	semesterID, err := httpx.ParsePositiveID(c.Query("semester_id"))
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+
+	items, err := fetch(c.Request.Context(), digest, entity.SemesterID(semesterID))
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+
+	c.JSON(http.StatusOK, mapResp(items))
+}
+
+func toReceiptResponse(r entity.Receipt) receiptResponse {
 	return receiptResponse{
 		TurnNo:       r.TurnNo,
 		Accepted:     r.Accepted,
 		ResultCode:   r.ResultCode,
 		Detail:       r.Detail,
-		EnrollmentID: convertPtr[EnrollmentID, int64](r.EnrollmentID),
+		EnrollmentID: convertPtr[entity.EnrollmentID, int64](r.EnrollmentID),
 		PolicyCode:   r.PolicyCode,
 	}
 }
 
-func toMyEnrollmentsResponse(enrollments []Enrollment) myEnrollmentsResponse {
+func toMyEnrollmentsResponse(enrollments []entity.Enrollment) myEnrollmentsResponse {
 	items := make([]myEnrollmentResponse, 0, len(enrollments))
 	for _, e := range enrollments {
 		items = append(items, myEnrollmentResponse{
 			EnrollmentID: int64(e.EnrollmentID),
 			OfferingID:   int64(e.OfferingID),
 			SectionID:    int64(e.SectionID),
-			LabID:        convertPtr[LabID, int64](e.LabID),
+			LabID:        convertPtr[entity.LabID, int64](e.LabID),
 			Credits:      e.Credits,
 			Status:       e.Status,
 		})
@@ -106,7 +240,7 @@ func toMyEnrollmentsResponse(enrollments []Enrollment) myEnrollmentsResponse {
 	return myEnrollmentsResponse{Items: items}
 }
 
-func toUnderfilledSectionsResponse(sections []UnderfilledSection) underfilledSectionsResponse {
+func toUnderfilledSectionsResponse(sections []entity.UnderfilledSection) underfilledSectionsResponse {
 	items := make([]underfilledSectionResponse, 0, len(sections))
 	for _, s := range sections {
 		items = append(items, underfilledSectionResponse{
@@ -128,46 +262,21 @@ func toUnderfilledSectionsResponse(sections []UnderfilledSection) underfilledSec
 	return underfilledSectionsResponse{Items: items}
 }
 
-func toCorequisiteReviewsResponse(reviews []CorequisiteReview) corequisiteReviewsResponse {
+func toCorequisiteReviewsResponse(reviews []entity.CorequisiteReview) corequisiteReviewsResponse {
 	items := make([]corequisiteReviewResponse, 0, len(reviews))
 	for _, r := range reviews {
 		items = append(items, corequisiteReviewResponse{
 			EnrollmentID:        int64(r.EnrollmentID),
 			StudentID:           int64(r.StudentID),
 			SectionID:           int64(r.SectionID),
-			LabID:               convertPtr[LabID, int64](r.LabID),
+			LabID:               convertPtr[entity.LabID, int64](r.LabID),
 			SemesterID:          int64(r.SemesterID),
 			CourseID:            int64(r.CourseID),
 			GroupNo:             r.GroupNo,
-			CancelledSectionIDs: convertSlice[SectionID, int64](r.CancelledSectionIDs),
+			CancelledSectionIDs: convertSlice[entity.SectionID, int64](r.CancelledSectionIDs),
 			LastCancellationAt:  r.LastCancellationAt,
 			MissingRequirement:  r.MissingRequirement,
 		})
 	}
 	return corequisiteReviewsResponse{Items: items}
-}
-
-func copyPtr[T any](src *T) *T {
-	if src == nil {
-		return nil
-	}
-	v := *src
-	return &v
-}
-
-func convertPtr[From ~int64, To ~int64](src *From) *To {
-	if src == nil {
-		return nil
-	}
-	v := To(*src)
-	return &v
-}
-
-func convertSlice[From ~int64, To ~int64](src []From) []To {
-	// Always allocate a non-nil slice so JSON arrays serialize as [] rather than null.
-	out := make([]To, 0, len(src))
-	for _, v := range src {
-		out = append(out, To(v))
-	}
-	return out
 }

@@ -21,9 +21,7 @@ import (
 	"course-registration-system/internal/database"
 	"course-registration-system/internal/handler"
 	"course-registration-system/internal/httpx"
-	"course-registration-system/internal/modules/iam"
-	"course-registration-system/internal/modules/registration"
-	"course-registration-system/internal/modules/scheduling"
+	"course-registration-system/internal/service"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -115,24 +113,12 @@ func TestAPIEndToEndIntegration(t *testing.T) {
 	appStore := database.NewStore(appPool)
 	authStore := database.NewStore(authPool)
 
-	iamRepo := iam.NewRepository(iam.RepositoryDeps{
-		AuthDB:      authStore.DB(),
-		AuthQuerier: authStore.Queries(),
-		AppQuerier:  appStore.Queries(),
-	})
-	iamSvc := iam.NewService(iamRepo, 4)
-	schedulingSvc := scheduling.NewService(scheduling.NewRepository(appStore.Queries()))
-	registrationSvc := registration.NewService(registration.NewRepository(appStore.Queries(), appStore.DB()))
-
 	gin.SetMode(gin.TestMode)
-	router := NewRouter(RouterDeps{
+	router := NewHandler(appStore, authStore, Options{
 		Logger:              slog.New(slog.NewTextHandler(io.Discard, nil)),
+		MaxPasswordHashes:   4,
 		LoginRateLimitRPS:   0,
 		LoginRateLimitBurst: 0,
-		Health:              handler.NewHealthHandler(appStore, authStore),
-		IAM:                 iam.NewHandler(iamSvc),
-		Scheduling:          scheduling.NewHandler(schedulingSvc),
-		Registration:        registration.NewHandler(registrationSvc),
 	})
 
 	// 1. Health endpoints.
@@ -285,7 +271,7 @@ func TestAPIEndToEndIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	pwd := base64.RawURLEncoding.EncodeToString(passBytes)
-	pwdHash, err := iam.PasswordHash(pwd)
+	pwdHash, err := service.PasswordHash(pwd)
 	if err != nil {
 		t.Fatalf("hash test password: %v", err)
 	}
@@ -310,7 +296,7 @@ func TestAPIEndToEndIntegration(t *testing.T) {
 		if got := w.Header().Get("Cache-Control"); got != "no-store" {
 			t.Fatalf("login Cache-Control = %q, want no-store", got)
 		}
-		resp := decodeJSON[iam.LoginResponse](t, w)
+		resp := decodeJSON[handler.LoginResponse](t, w)
 		if resp.AccessToken == "" || resp.ExpiresAt.IsZero() {
 			t.Fatalf("login response missing token or expiry: %+v", resp)
 		}
@@ -336,7 +322,7 @@ func TestAPIEndToEndIntegration(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("GET offering sections status = %d, want 200 (%s)", w.Code, w.Body.String())
 		}
-		opts := decodeJSON[scheduling.ClassOptionsResponse](t, w)
+		opts := decodeJSON[handler.ClassOptionsResponse](t, w)
 		if len(opts.Items) != 2 {
 			t.Fatalf("offering sections count = %d, want 2", len(opts.Items))
 		}
