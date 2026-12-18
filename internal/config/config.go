@@ -108,7 +108,7 @@ func validateDatabaseURL(key, raw string) error {
 		return fmt.Errorf("%s must be a postgres:// or postgresql:// URL", key)
 	}
 	if _, err := pgxpool.ParseConfig(raw); err != nil {
-		return fmt.Errorf("%s is invalid: %w", key, err)
+		return fmt.Errorf("%s is not a valid PostgreSQL connection string", key)
 	}
 	return nil
 }

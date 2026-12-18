@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  check:
+    name: Static checks, docs, and unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: make check
+
+  integration:
+    name: PostgreSQL 19 migrations, SQL suite, and API integration
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:19-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: course_registration
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd="pg_isready -U postgres -d course_registration"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install PostgreSQL client and goose
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+          go install github.com/pressly/goose/v3/cmd/goose@v3.27.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Bootstrap roles and reset isolated test database
+        run: |
+          make db-bootstrap
+          make db-test-reset
+      - name: Verify migration down/up round trip
+        run: make db-test-roundtrip
+      - name: Run PostgreSQL regression suite (03_kiem_thu.sql)
+        run: make test-sql
+      - name: Run Go integration and concurrency tests
+        run: make test-integration
+      - name: Smoke test runtime binary against isolated TEST_DB
+        run: |
+          make build
+          DATABASE_URL="postgres://reg_app:reg_app@localhost:5432/course_registration_test?sslmode=disable" \
+          AUTH_DATABASE_URL="postgres://reg_auth:reg_auth@localhost:5432/course_registration_test?sslmode=disable" \
+          ./bin/api &
+          API_PID=$!
+          trap 'kill -TERM "$API_PID" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 20); do
+            if curl -sf http://localhost:8080/health >/dev/null; then
+              break
+            fi
+            sleep 0.25
+          done
+          curl -sf http://localhost:8080/health
+          curl -sf http://localhost:8080/api/v1/health
+          kill -TERM "$API_PID"
+          wait "$API_PID"
+          trap - EXIT

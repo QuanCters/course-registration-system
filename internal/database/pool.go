@@ -27,7 +27,7 @@ func NewPool(ctx context.Context, cfg PoolConfig) (*pgxpool.Pool, error) {
 
 	poolCfg, err := pgxpool.ParseConfig(cfg.URL)
 	if err != nil {
-		return nil, fmt.Errorf("parse database config: %w", err)
+		return nil, errors.New("parse database config: invalid connection string")
 	}
 	poolCfg.MaxConns = cfg.MaxConns
 

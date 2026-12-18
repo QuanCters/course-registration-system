@@ -9,7 +9,7 @@ description: Use when reading, writing, or reviewing Go (.go) files, Gin handler
 |---|---|
 | Boundary isolation | Never pass `*gin.Context` below the HTTP handler layer. Extract `c.Request.Context()`, parse and validate request DTOs once at the handler, and pass typed domain inputs to services. |
 | Defined domain types | Define distinct types for IDs and units (`type CourseID string`, `type Credits int`) instead of bare primitives so arguments cannot be swapped. Validate and construct them at the boundary. |
-| Typed DTOs over `gin.H` | Use explicit request and response structs with `json` and `binding` tags. Reserve `gin.H` or `map[string]any` for trivial healthchecks or dynamic error payloads only. |
+| Typed DTOs over `gin.H` | Use explicit request and response structs with `json` tags and decode JSON via `httpx.DecodeStrictJSON` (`8192` bytes, `DisallowUnknownFields`, single JSON object)—never `Bind*` or `ShouldBindJSON`. Reserve `gin.H` or `map[string]any` for trivial healthchecks or dynamic error payloads only. |
 | Validated construction | Enforce invariants in constructors (`NewTimeRange`, `ParseEmail`) or make the zero value useful. Avoid structs with contradictory boolean or pointer bags. |
 | Explicit DI | Inject dependencies via constructor structs or functions. Accept narrow interfaces on the consumer side, return concrete structs. No package-level `var db *sql.DB` singletons. |
 | Context propagation | Thread `ctx context.Context` as the first parameter through every I/O boundary (database, cache, HTTP). Never spawn `context.Background()` inside a request path unless intentionally detaching work. |

@@ -22,8 +22,7 @@ func (h *OrderHandler) Create(c *gin.Context) {
 	}
 
 	var req CreateOrderRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		writeValidationError(c, err)
+	if !httpx.DecodeStrictJSON(c, &req) {
 		return
 	}
 
@@ -67,7 +66,7 @@ func CancelOrder(ctx context.Context, userID UserID, orderID OrderID) error
 
 ## Typed DTOs over `gin.H`
 
-Use explicit request/response structs with `json` and `binding` tags. Keep HTTP DTOs separate from database entities to prevent mass assignment. Use `ShouldBind*`, never `Bind*`.
+Use explicit request/response structs with `json` tags. Keep HTTP DTOs separate from database entities to prevent mass assignment. Always decode JSON request bodies via `httpx.DecodeStrictJSON` (`DisallowUnknownFields`, 8192-byte cap, single object)—never `Bind*` or `ShouldBindJSON` (use `ShouldBindQuery`/`ShouldBindUri` only for non-JSON bindings).
 
 ```go
 // Don't. Exposes DB tags, allows mass assignment, and uses BindJSON.
@@ -85,10 +84,10 @@ func (h *UserHandler) Register(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"user": u, "ok": true})
 }
 
-// Do. Dedicated request/response DTOs with strict validation tags.
+// Do. Dedicated request/response DTOs decoded strictly via httpx.DecodeStrictJSON.
 type RegisterRequest struct {
-	Email    string `json:"email" binding:"required,email,max=255"`
-	Password string `json:"password" binding:"required,min=12,max=72"`
+	Email    string `json:"email"`
+	Password string `json:"password"`
 }
 
 type RegisterResponse struct {
@@ -98,8 +97,7 @@ type RegisterResponse struct {
 
 func (h *UserHandler) Register(c *gin.Context) {
 	var req RegisterRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		writeValidationError(c, err)
+	if !httpx.DecodeStrictJSON(c, &req) {
 		return
 	}
 	// ...

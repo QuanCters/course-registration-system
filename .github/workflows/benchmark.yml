@@ -1,0 +1,58 @@
+name: Load Benchmark
+
+# Separate from PR CI checks: run manually only when benchmarking locking or hot-path changes.
+on:
+  workflow_dispatch:
+    inputs:
+      burst:
+        description: "Concurrent request burst size (10000 or 15000)"
+        required: true
+        default: "10000"
+        type: choice
+        options:
+          - "10000"
+          - "15000"
+      pool:
+        description: "Application DB pool max connections (TEST_POOL)"
+        required: true
+        default: "16"
+        type: string
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:19-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: course_registration
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd="pg_isready -U postgres -d course_registration"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install PostgreSQL client and goose
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+          go install github.com/pressly/goose/v3/cmd/goose@v3.27.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Prepare isolated benchmark database and seed 50k fixture
+        run: |
+          make db-load-reset
+          make db-load-seed
+      - name: Run load burst benchmark
+        env:
+          TEST_BURST: ${{ inputs.burst }}
+          TEST_POOL: ${{ inputs.pool }}
+        run: make test-load

@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -215,6 +216,19 @@ func TestLoadRejectsInvalidEnvironment(t *testing.T) {
 		t.Setenv("LOGIN_RATE_LIMIT_BURST", "-1")
 		if _, err := Load(); err == nil {
 			t.Fatal("expected negative LOGIN_RATE_LIMIT_BURST to fail")
+		}
+	})
+	t.Run("invalid_dsn_does_not_leak_password", func(t *testing.T) {
+		const secret = "supersecret-dsn-password"
+		t.Setenv("PORT", "8080")
+		t.Setenv("GIN_MODE", "debug")
+		t.Setenv("DATABASE_URL", "postgres://reg_app:"+secret+"@localhost:notaport/course_registration")
+		_, err := Load()
+		if err == nil {
+			t.Fatal("expected malformed port in DATABASE_URL to fail")
+		}
+		if strings.Contains(err.Error(), secret) {
+			t.Fatalf("Load() error leaked DSN password: %v", err)
 		}
 	})
 }

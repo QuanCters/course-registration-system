@@ -2,6 +2,8 @@
 
 Backend Go (Gin) tích hợp PostgreSQL 19 cho hệ thống đăng ký học phần. Kiến trúc sử dụng dual database pool tách quyền (`reg_app` cho nghiệp vụ và `reg_auth` riêng cho đăng nhập), schema PostgreSQL gồm 8 schema và 11 hàm `api.*` thực thi kiểm tra phiên, RBAC, sức chứa, điều kiện tiên quyết và trùng lịch nguyên tử trong DB, kết hợp `sqlc` và `pgx` qua các tầng `entity`, `dao`, `service`, `admin`, `handler`, `router` và `server`.
 
+Tài liệu kỹ thuật chi tiết: [Kiến trúc](docs/architecture.md) · [Database & sqlc](docs/database.md) · [Business Rules](docs/business-rules.md) · [API Contracts](docs/api-contracts.md) · [Runbook](docs/runbook.md).
+
 ## Yêu cầu môi trường
 
 - Go `1.26.12` trở lên (`GOTOOLCHAIN=auto` tự tải toolchain nếu cần)
@@ -24,7 +26,7 @@ Backend Go (Gin) tích hợp PostgreSQL 19 cho hệ thống đăng ký học ph�
 - `internal/server/`: khởi tạo dual pool (`appStore`, `authStore`), wire dependency (`NewHandler`, `Run`), timeout `http.Server`, graceful shutdown (`10s`), E2E integration test và burst load test.
 - `web/`: frontend placeholder tĩnh (`index.html`, `README.md`).
 - `docker/`: cấu hình container local (`compose.local.yaml`) và production (`compose.prod.yaml`, `Dockerfile`).
-- `db/`: script bootstrap role (`db/init/01_create_roles.sql`), migration `goose` (`db/migrations/`), truy vấn và contract `sqlc` (`db/queries/`, `db/sqlc/`).
+- `db/`: script bootstrap role (`db/init/01_create_roles.sql`), migration `goose` (`db/migrations/`), bộ test SQL (`db/tests/03_kiem_thu.sql`), fixture tải (`db/fixtures/seed.sql`), truy vấn và contract `sqlc` (`db/queries/`, `db/sqlc/`).
 
 ## Khởi tạo và chạy từ đầu
 
@@ -116,41 +118,49 @@ Lỗi chuẩn từ handler, middleware và `NoRoute`/`NoMethod` dùng định d�
 
 ## Kiểm thử và Benchmark
 
-### 1. Unit test & kiểm tra tĩnh
+### 1. Tier 1 — Unit test & kiểm tra tĩnh (không cần DB)
 
 ```bash
 make fmt
 make vet
 make test                 # Unit test (không cần PostgreSQL)
-go test -race -count=1 ./...
+make test-race            # Unit test kèm race detector
+make docs-check           # Kiểm tra liên kết tài liệu & đối chiếu BR-*
+make check                # fmt-check + vet + docs-check + test-race + biên dịch toàn bộ tag + build
 ```
 
-### 2. Integration test (DB test cô lập)
+### 2. Tier 2 — Integration test & SQL suite (DB test cô lập `TEST_DB`)
 
-Integration test kiểm tra dual pool & least-privilege RBAC, độ khớp giữa `db/sqlc/00_api_contract.sql` với schema thật, và toàn bộ luồng 10 endpoint:
+Integration test kiểm tra migration round-trip, bộ SQL `db/tests/03_kiem_thu.sql`, dual pool & least-privilege RBAC, độ khớp `db/sqlc/00_api_contract.sql`, nghiệp vụ E2E 10 endpoint và tranh chấp đồng thời:
 
 ```bash
 make db-test-reset
+make db-test-roundtrip
+make test-sql
 make test-integration
 ```
 
-Cả `make test-integration` lẫn `go test -tags integration ./...` đều nhắm tới DB test cô lập (`TEST_DB`, mặc định `course_registration_test`; `TestStoreIntegration` tự ánh xạ `TEST_API_DSN`/`TEST_AUTH_DSN` qua `t.Setenv` trước khi gọi `config.Load()`), không chạm tới DB phát triển `course_registration`. `make db-test-reset` cũng chặn `TEST_DB=$(POSTGRES_DB)` để tránh xóa nhầm DB chính.
+Cả `make test-integration` lẫn `go test -tags integration ./...` đều nhắm tới DB test cô lập (`TEST_DB`, mặc định `course_registration_test`), không chạm tới DB phát triển `course_registration` hay DB tải `course_registration_load`. `Makefile` chặn mọi thao tác reset/test nhắm nhầm `POSTGRES_DB` hoặc DB còn lại.
 
-### 3. Load test / Benchmark (DB riêng đã nạp `seed.sql`)
+### 3. Tier 3 — Runtime Binary Smoke Check
 
-`make test-load` chạy `TestBurst` (`//go:build load`) trên DB benchmark cô lập (`LOAD_DB`, mặc định `course_registration_load`) đã nạp mới `seed.sql` (yêu cầu 50.000 sinh viên, 50.000 enrollment ban đầu, chưa có `audit.registration_receipts`):
+Biên dịch `./bin/api`, chạy với `DATABASE_URL` (`reg_app`) và `AUTH_DATABASE_URL` (`reg_auth`), kiểm tra `GET /health` và `GET /api/v1/health` trả `200`, `404` chuẩn `ErrorResponse`, và `SIGTERM` tắt sạch trong `10s` (xem chi tiết tại `docs/runbook.md`).
+
+### 4. Tier 4 — Load test / Benchmark (DB riêng `LOAD_DB` nạp `db/fixtures/seed.sql`)
+
+`make test-load` chạy `TestBurst` (`//go:build load`) trên DB benchmark cô lập (`LOAD_DB`, mặc định `course_registration_load`) đã nạp mới `db/fixtures/seed.sql` (50.000 sinh viên, 50.000 enrollment ban đầu, chưa có `audit.registration_receipts`):
 
 ```bash
-# Reset DB benchmark riêng và nạp seed.sql
-TEST_DB=course_registration_load make db-test-reset
-psql -v ON_ERROR_STOP=1 "postgres://reg_owner:reg_owner@localhost:5432/course_registration_load?sslmode=disable" -f /path/to/seed.sql
+# Reset DB benchmark riêng và nạp db/fixtures/seed.sql
+make db-load-reset
+make db-load-seed
 
 # Chạy burst 10.000 request đồng thời (spread + hot) trên LOAD_DB=course_registration_load
 TEST_BURST=10000 make test-load
 
-# Trước khi chạy burst 15.000, cần reset & nạp lại seed.sql sạch
-TEST_DB=course_registration_load make db-test-reset
-psql -v ON_ERROR_STOP=1 "postgres://reg_owner:reg_owner@localhost:5432/course_registration_load?sslmode=disable" -f /path/to/seed.sql
+# Trước khi chạy burst 15.000, cần reset & nạp lại seed sạch
+make db-load-reset
+make db-load-seed
 TEST_BURST=15000 make test-load
 ```
 
