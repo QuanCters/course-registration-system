@@ -75,3 +75,61 @@ jobs:
           kill -TERM "$API_PID"
           wait "$API_PID"
           trap - EXIT
+
+  web:
+    name: Next.js lint, typecheck, unit tests, and build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: make web-install
+      - run: make web-check
+
+  e2e:
+    name: Playwright full-stack browser E2E
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:19-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: course_registration
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd="pg_isready -U postgres -d course_registration"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Install PostgreSQL client, goose, and Playwright Chromium
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+          go install github.com/pressly/goose/v3/cmd/goose@v3.27.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          make web-install
+          pnpm --dir web exec playwright install --with-deps chromium
+      - name: Run full-stack Playwright E2E
+        run: make web-e2e

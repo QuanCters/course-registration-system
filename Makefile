@@ -36,7 +36,7 @@ define guard_isolated_db
 	done
 endef
 
-.PHONY: run build test test-race test-compile-all test-sql test-integration test-load vet fmt fmt-check docs-check check tidy db-up db-down db-bootstrap db-dev-seed db-test-reset db-test-migrate db-test-roundtrip db-load-reset db-load-migrate db-load-seed sqlc migrate-up migrate-down migrate-status migrate-create
+.PHONY: run build test test-race test-compile-all test-sql test-integration test-load vet fmt fmt-check docs-check check tidy db-up db-down db-bootstrap db-dev-seed db-test-reset db-test-migrate db-test-roundtrip db-load-reset db-load-migrate db-load-seed sqlc migrate-up migrate-down migrate-status migrate-create web-install web-check web-e2e bench-bff
 
 run:
 	go run ./cmd/api
@@ -151,3 +151,15 @@ migrate-status:
 migrate-create:
 	@test -n "$(name)" || (echo "usage: make migrate-create name=create_users" && exit 1)
 	goose -dir db/migrations create "$(name)" sql
+
+web-install:
+	pnpm --dir web install --frozen-lockfile
+
+web-check:
+	pnpm --dir web lint && pnpm --dir web typecheck && pnpm --dir web test && pnpm --dir web build
+
+web-e2e:
+	bash scripts/run_web_e2e.sh
+
+bench-bff:
+	bash scripts/run_web_e2e.sh --bench

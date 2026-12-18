@@ -4,11 +4,13 @@
 
 Runtime code reads environment variables **only** in [internal/config/config.go](../internal/config/config.go) and never auto-loads `.env`. See [.env.example](../.env.example) for local defaults.
 
-- **Runtime (`internal/config`)**: `PORT` (`8080`), `GIN_MODE` (`debug`), `DATABASE_URL` (`reg_app`), `AUTH_DATABASE_URL` (`reg_auth`), `DB_MAX_CONNS` (`16`), `AUTH_DB_MAX_CONNS` (`2`), `MAX_PASSWORD_HASHES` (`4`), `LOGIN_RATE_LIMIT_RPS` (`20`), `LOGIN_RATE_LIMIT_BURST` (`40`).
+- **Runtime (`internal/config`)**: `PORT` (`8080`), `GIN_MODE` (`debug`), `DATABASE_URL` (`reg_app`), `AUTH_DATABASE_URL` (`reg_auth`), `DB_MAX_CONNS` (`16`), `AUTH_DB_MAX_CONNS` (`2`), `MAX_PASSWORD_HASHES` (`4`), `LOGIN_RATE_LIMIT_RPS` (`20`), `LOGIN_RATE_LIMIT_BURST` (`40`), `TRUSTED_PROXY_CIDRS` (`""` -> `SetTrustedProxies(nil)`).
+- **Web BFF (`web/`)**: `GO_API_BASE_URL` (`http://127.0.0.1:8080`), `APP_ORIGIN`, `BFF_TRUST_PROXY` (`"true"` behind nginx), `AUTH_COOKIE_SECURE` (`"true"` in HTTPS prod; `"false"` only on local HTTP).
 - **Operational & isolated test vars (never read in `internal/config`)**:
-  - `MIGRATION_DATABASE_URL` (`reg_owner`): `goose` migrations on the primary DB only.
+  - `MIGRATION_DATABASE_URL` (`reg_owner`): `goose` migrations and `cmd/manage` (`bootstrap-admin`, `seed-dev`) on the primary DB only.
   - `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_SSLMODE`, `BOOTSTRAP_DATABASE_URL`, `BOOTSTRAP_ADMIN_URL`: Docker and `Makefile` admin tasks.
   - `TEST_DB` (`course_registration_test`), `TEST_OWNER_DSN`, `TEST_API_DSN`, `TEST_AUTH_DSN`: isolated integration DB.
+  - `E2E_DB` (`course_registration_e2e`): isolated Playwright & BFF benchmark DB.
   - `LOAD_DB` (`course_registration_load`), `LOAD_OWNER_DSN`, `LOAD_API_DSN`, `LOAD_AUTH_DSN`, `TEST_POOL` (`16`), `TEST_BURST` (`10000` or `15000`): isolated benchmark DB (completely decoupled from `TEST_*`).
 
 ## 2. Local Bootstrap & Run
@@ -17,10 +19,13 @@ Runtime code reads environment variables **only** in [internal/config/config.go]
 make db-up          # Start postgres:19-alpine via docker/compose.local.yaml
 make db-bootstrap   # Idempotently create reg_owner, reg_app, reg_auth
 make migrate-up     # Apply goose migrations as reg_owner
+make db-dev-seed    # Idempotently seed DEV-251, admin, sv01, sv02 on local DB
+go run ./cmd/manage bootstrap-admin --username admin --password '<secret>' # Optional out-of-band admin
 make run            # Or: make build && ./bin/api
+pnpm --dir web dev  # Start Next.js frontend + BFF at http://localhost:3000
 ```
 
-Production stack template: [docker/compose.prod.yaml](../docker/compose.prod.yaml) + [docker/Dockerfile](../docker/Dockerfile) (`CGO_ENABLED=0` static binary running as non-root `appuser`).
+Production stack template: [docker/compose.prod.yaml](../docker/compose.prod.yaml) (`nginx:1.27-alpine` proxy + [nginx.conf](../docker/nginx.conf) -> `web` [web/Dockerfile](../web/Dockerfile) -> `api` [docker/Dockerfile](../docker/Dockerfile) -> `postgres:19-alpine`).
 
 ## 3. Standardized 4 Verification Tiers
 
@@ -47,10 +52,26 @@ Verifies:
 - `make test-sql`: runs the self-contained PostgreSQL regression suite [db/tests/03_kiem_thu.sql](../db/tests/03_kiem_thu.sql) (`BEGIN ... ROLLBACK`).
 - `make test-integration`:
   - `TestStoreIntegration`: `appStore` (`reg_app`) and `authStore` (`reg_auth`) privilege boundaries (`42501` on cross-calls/direct tables) and `WithTx` commit/rollback.
-  - `TestAPIContractMatchesMigrations`: `pg_proc` / `pg_attribute` parity against [db/sqlc/00_api_contract.sql](../db/sqlc/00_api_contract.sql) and all 11 `api.*` signatures.
-  - `TestAPIEndToEndIntegration` & `Test*RulesIntegration`: 10-endpoint Gin + PostgreSQL 19 E2E and business-rule regression coverage.
+  - `TestAPIContractMatchesMigrations`: `pg_proc` / `pg_attribute` parity against [db/sqlc/00_api_contract.sql](../db/sqlc/00_api_contract.sql) and all 17 `api.*` signatures.
+  - `TestAPIEndToEndIntegration`, `TestMilestone1AdminDiscoveryAndTrustedProxyIntegration`, & `Test*RulesIntegration`: 17-endpoint Gin + PostgreSQL 19 E2E, trusted-proxy rate-limit isolation, and business-rule regression coverage.
   - `TestConcurrent*Integration`: concurrent hot-section race, bidirectional switch deadlock check, and login semaphore behavior.
   *(Safety guard: integration tests refuse to truncate a benchmark-seeded database containing `sv%` fixture users.)*
+
+### Frontend Unit, Full-Stack Playwright E2E & BFF Benchmark (`web/`)
+
+```bash
+make web-install    # Install Next.js + Playwright dependencies via pnpm
+make web-check      # eslint, tsc --noEmit, Vitest/RTL, and standalone next build
+make web-e2e        # Isolated course_registration_e2e DB -> Go :18080 -> Next.js :13000 -> Playwright
+make bench-bff      # Measure Go direct vs Next.js BFF latency (scripts/bench_bff.mjs)
+```
+
+Baseline `make bench-bff` measurement (`2026-12-18`, local loopback, isolated `course_registration_e2e`, `CONCURRENCY=10`, `READ_ITERATIONS=100` 3-route read bundles, `WRITE_ITERATIONS=20` serial `register + cancel` roundtrips):
+
+| Workload | Go Direct (`:18080`) | Next.js BFF (`:13000 -> :18080`) |
+|---|---|---|
+| Read bundle (3 GETs/iter, 100x @ 10 conc) | `311.5 RPS` · P50 `23.71ms` · P95 `97.67ms` · P99 `114.43ms` | `79.0 RPS` · P50 `123.63ms` · P95 `159.60ms` · P99 `211.07ms` |
+| Write roundtrip (`register` + `cancel`, 20x serial) | `68.7 RPS` · P50 `11.17ms` · P95 `20.29ms` · P99 `47.63ms` | `54.9 RPS` · P50 `18.09ms` · P95 `19.13ms` · P99 `24.26ms` |
 
 ### Tier 3 — Runtime Binary Smoke Gate
 

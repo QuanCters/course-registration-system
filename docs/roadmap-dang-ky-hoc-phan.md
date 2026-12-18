@@ -20,11 +20,11 @@
 
 **Ưu tiên đầu tiên.** Dùng dữ liệu thử trước khi nhập hồ sơ toàn trường. Có thể làm màn hình sinh viên song song với luồng cấp tài khoản và chuẩn bị dữ liệu.
 
-- [ ] **M1.1** Khởi tạo quản trị viên đầu tiên, tạo tài khoản và liên kết đúng hồ sơ sinh viên. Tận dụng chức năng gán vai trò hiện có.
-- [ ] **M1.2** Tạo dữ liệu mẫu tái sử dụng gồm một kỳ đang mở, một ngành, hai sinh viên, một môn có LT–TH và một môn chỉ có lớp chính.
-- [ ] **M1.3** Bổ sung API tra học kỳ, đợt hiện hành, quyền thao tác và danh sách môn mở theo kỳ. Tìm theo mã hoặc tên, phân trang và trả mã mở môn để gọi API xem tổ hợp.
-- [ ] **M1.4** Làm giao diện đăng nhập, danh sách môn, chọn tổ hợp, xem kết quả và danh sách đã đăng ký. Tận dụng API đăng ký, đổi và hủy.
-- [ ] **M1.5** Hiển thị lý do từ chối. Nếu mất phản hồi, tải lại trạng thái trước khi đề nghị thao tác tiếp. Không tự gửi lại yêu cầu đăng ký.
+- [x] **M1.1** Khởi tạo quản trị viên đầu tiên, tạo tài khoản và liên kết đúng hồ sơ sinh viên. Tận dụng chức năng gán vai trò hiện có.
+- [x] **M1.2** Tạo dữ liệu mẫu tái sử dụng gồm một kỳ đang mở, một ngành, hai sinh viên, một môn có LT–TH và một môn chỉ có lớp chính.
+- [x] **M1.3** Bổ sung API tra học kỳ, đợt hiện hành, quyền thao tác và danh sách môn mở theo kỳ. Tìm theo mã hoặc tên, phân trang và trả mã mở môn để gọi API xem tổ hợp.
+- [x] **M1.4** Làm giao diện đăng nhập, danh sách môn, chọn tổ hợp, xem kết quả và danh sách đã đăng ký. Tận dụng API đăng ký, đổi và hủy.
+- [x] **M1.5** Hiển thị lý do từ chối. Nếu mất phản hồi, tải lại trạng thái trước khi đề nghị thao tác tiếp. Không tự gửi lại yêu cầu đăng ký.
 
 **Nghiệm thu:** Hai sinh viên cùng chọn chỗ cuối. Một người nhận chỗ, người còn lại thấy lý do. Đổi sang nhóm đầy vẫn giữ nguyên đăng ký cũ. Tải lại trang cho kết quả khớp database.
 
