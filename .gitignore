@@ -15,3 +15,6 @@ coverage.html
 .vscode/
 .zed/
 .DS_Store
+
+# Isolated git worktrees
+.worktrees/
