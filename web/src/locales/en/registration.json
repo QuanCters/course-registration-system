@@ -1,0 +1,69 @@
+{
+  "studentInfo": "Student: {name} ({code})",
+  "majorInfo": "Major: {major}",
+  "semesterLabel": "Semester",
+  "noActivePeriod": "Registration window is currently closed",
+  "periodPhase": {
+    "official": "Official phase",
+    "supplementary": "Supplementary phase",
+    "adjustment": "Adjustment phase"
+  },
+  "permissions": {
+    "register": "Register",
+    "switch": "Switch",
+    "cancel": "Cancel",
+    "allowed": "Allowed",
+    "blocked": "Disabled"
+  },
+  "offerings": {
+    "heading": "Open Course Offerings",
+    "searchPlaceholder": "Search by course code or name...",
+    "credits": "{credits} credits",
+    "sectionsSummary": "{sections} sections · {seats} seats left",
+    "commonCourse": "Common",
+    "empty": "No matching course offerings found."
+  },
+  "sections": {
+    "heading": "Select Section and Lab Group",
+    "selectPrompt": "Select a course offering on the left to inspect available combinations.",
+    "lectureCode": "Lecture {code}",
+    "labCode": "Lab {code}",
+    "noLab": "No lab group",
+    "lectureSeats": "Lecture: {remaining}/{capacity} left",
+    "labSeats": "Lab: {remaining}/{capacity} left",
+    "availableSeats": "Available: {seats} seats",
+    "currentChoice": "Currently held",
+    "registerAction": "Register",
+    "switchAction": "Switch to this option",
+    "submitting": "Submitting..."
+  },
+  "enrollments": {
+    "heading": "My Registered Courses",
+    "totalCredits": "Active credits: {credits} / {limit}",
+    "empty": "No enrollments found for this semester.",
+    "switchFromHere": "Select to switch",
+    "cancelAction": "Cancel enrollment",
+    "cancelTitle": "Confirm Enrollment Cancellation",
+    "cancelDescription": "Are you sure you want to cancel {courseCode} - {courseName} ({sectionCode})?",
+    "status": {
+      "active": "Active",
+      "cancelled": "Cancelled",
+      "closed": "Settled"
+    }
+  },
+  "receipt": {
+    "acceptedTitle": "Registration Accepted (Turn #{turnNo})",
+    "rejectedTitle": "Registration Rejected (Turn #{turnNo})",
+    "enrollmentId": "Enrollment ID: #{id}",
+    "policyCode": "Policy: {code}"
+  },
+  "recovery": {
+    "syncingTitle": "Response lost — resynchronizing state",
+    "syncingBody": "The app will never automatically retry your registration request. Waiting for fresh database state.",
+    "syncedTitle": "State synchronized from database",
+    "syncedBody": "Verify your current enrollments and remaining seats below before taking your next action.",
+    "failedTitle": "Unable to synchronize state",
+    "failedBody": "Connection is still interrupted. Registration controls stay locked; click Reload status once connected."
+  },
+  "missingStudentProfile": "This account is not linked to a student profile."
+}

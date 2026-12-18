@@ -1,0 +1,69 @@
+{
+  "studentInfo": "Sinh viên: {name} ({code})",
+  "majorInfo": "Ngành: {major}",
+  "semesterLabel": "Học kỳ",
+  "noActivePeriod": "Hiện chưa trong khung giờ đăng ký",
+  "periodPhase": {
+    "official": "Đợt chính thức",
+    "supplementary": "Đợt bổ sung",
+    "adjustment": "Đợt điều chỉnh"
+  },
+  "permissions": {
+    "register": "Đăng ký mới",
+    "switch": "Đổi lớp/nhóm",
+    "cancel": "Hủy lớp",
+    "allowed": "Được phép",
+    "blocked": "Đang khóa"
+  },
+  "offerings": {
+    "heading": "Danh sách môn mở",
+    "searchPlaceholder": "Tìm theo mã môn hoặc tên môn...",
+    "credits": "{credits} tín chỉ",
+    "sectionsSummary": "{sections} lớp · còn {seats} chỗ",
+    "commonCourse": "Môn chung",
+    "empty": "Không tìm thấy môn học phù hợp."
+  },
+  "sections": {
+    "heading": "Chọn lớp và nhóm thực hành",
+    "selectPrompt": "Chọn một môn học ở cột bên trái để xem các tổ hợp mở.",
+    "lectureCode": "Lớp chính {code}",
+    "labCode": "Nhóm TH {code}",
+    "noLab": "Không chia nhóm TH",
+    "lectureSeats": "LT: còn {remaining}/{capacity}",
+    "labSeats": "TH: còn {remaining}/{capacity}",
+    "availableSeats": "Khả dụng: {seats} chỗ",
+    "currentChoice": "Đang giữ",
+    "registerAction": "Đăng ký tổ hợp",
+    "switchAction": "Đổi sang tổ hợp này",
+    "submitting": "Đang gửi yêu cầu..."
+  },
+  "enrollments": {
+    "heading": "Học phần đã đăng ký",
+    "totalCredits": "Tổng tín chỉ đang giữ: {credits} / {limit}",
+    "empty": "Chưa có đăng ký nào trong học kỳ này.",
+    "switchFromHere": "Chọn để đổi",
+    "cancelAction": "Hủy đăng ký",
+    "cancelTitle": "Xác nhận hủy học phần",
+    "cancelDescription": "Bạn có chắc chắn muốn hủy {courseCode} - {courseName} ({sectionCode})?",
+    "status": {
+      "active": "Đang giữ chỗ",
+      "cancelled": "Đã hủy",
+      "closed": "Đã chốt"
+    }
+  },
+  "receipt": {
+    "acceptedTitle": "Đăng ký thành công (Lượt #{turnNo})",
+    "rejectedTitle": "Yêu cầu bị từ chối (Lượt #{turnNo})",
+    "enrollmentId": "Mã đăng ký: #{id}",
+    "policyCode": "Chính sách: {code}"
+  },
+  "recovery": {
+    "syncingTitle": "Mất phản hồi từ máy chủ — đang đồng bộ lại trạng thái",
+    "syncingBody": "Hệ thống không tự gửi lại yêu cầu đăng ký để tránh thao tác trùng. Vui lòng chờ tải lại danh sách từ database.",
+    "syncedTitle": "Đã đồng bộ trạng thái mới nhất từ database",
+    "syncedBody": "Hãy kiểm tra lại danh sách đã đăng ký và số chỗ còn trống bên dưới trước khi thực hiện thao tác tiếp theo.",
+    "failedTitle": "Chưa thể đồng bộ lại trạng thái",
+    "failedBody": "Kết nối vẫn gián đoạn. Các nút đăng ký tạm khóa để bảo vệ dữ liệu; hãy bấm Tải lại trạng thái khi mạng ổn định."
+  },
+  "missingStudentProfile": "Tài khoản hiện tại chưa được liên kết hồ sơ sinh viên."
+}

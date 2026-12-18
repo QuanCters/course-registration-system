@@ -43,7 +43,7 @@ flowchart LR
 Supporting top-level directories:
 - `db/`: role bootstrap ([db/init/01_create_roles.sql](../db/init/01_create_roles.sql)), authoritative `goose` migrations ([db/migrations/](../db/migrations/)), and `sqlc` codegen inputs ([db/queries/](../db/queries/), [db/sqlc/](../db/sqlc/)).
 - `docker/`: local PostgreSQL 19 Compose ([compose.local.yaml](../docker/compose.local.yaml)), production Compose ([compose.prod.yaml](../docker/compose.prod.yaml)), and multi-stage Go builder ([Dockerfile](../docker/Dockerfile)).
-- `web/`: static HTML placeholder ([index.html](../web/index.html), [README.md](../web/README.md)); not embedded or served by `cmd/api`.
+- `web/`: Next.js App Router + thin BFF proxy ([README.md](../web/README.md), [web/AGENTS.md](../web/AGENTS.md)); deployed independently and never embedded or served by `cmd/api`.
 
 ## 3. Trust Boundaries & Runtime Isolation
 

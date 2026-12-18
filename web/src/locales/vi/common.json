@@ -1,0 +1,22 @@
+{
+  "appTitle": "Hệ thống Đăng ký Học phần",
+  "language": "Ngôn ngữ",
+  "languages": {
+    "vi": "Tiếng Việt",
+    "en": "English"
+  },
+  "actions": {
+    "retry": "Thử lại",
+    "reloadState": "Tải lại trạng thái",
+    "confirm": "Xác nhận",
+    "cancel": "Hủy bỏ",
+    "previous": "Trước",
+    "next": "Sau",
+    "close": "Đóng"
+  },
+  "states": {
+    "loading": "Đang tải dữ liệu...",
+    "empty": "Không có dữ liệu",
+    "pageOf": "Trang {page} / {totalPages} ({total} mục)"
+  }
+}

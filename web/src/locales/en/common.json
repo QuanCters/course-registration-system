@@ -1,0 +1,22 @@
+{
+  "appTitle": "Course Registration System",
+  "language": "Language",
+  "languages": {
+    "vi": "Tiếng Việt",
+    "en": "English"
+  },
+  "actions": {
+    "retry": "Retry",
+    "reloadState": "Reload status",
+    "confirm": "Confirm",
+    "cancel": "Cancel",
+    "previous": "Previous",
+    "next": "Next",
+    "close": "Close"
+  },
+  "states": {
+    "loading": "Loading...",
+    "empty": "No data available",
+    "pageOf": "Page {page} / {totalPages} ({total} items)"
+  }
+}
