@@ -37,6 +37,7 @@ type Options struct {
 	MaxPasswordHashes   int
 	LoginRateLimitRPS   float64
 	LoginRateLimitBurst int
+	TrustedProxyCIDRs   []string
 }
 
 // NewHandler wires the DAO, service, admin, handler, and HTTP router layers onto dual database stores.
@@ -59,6 +60,7 @@ func NewHandler(appStore, authStore *database.Store, opts Options) *gin.Engine {
 		Logger:              opts.Logger,
 		LoginRateLimitRPS:   opts.LoginRateLimitRPS,
 		LoginRateLimitBurst: opts.LoginRateLimitBurst,
+		TrustedProxyCIDRs:   opts.TrustedProxyCIDRs,
 		Health:              handler.NewHealthHandler(appStore, authStore),
 		IAM:                 handler.NewIAMHandler(iamSvc),
 		Admin:               admin.NewHandler(adminSvc),
@@ -103,6 +105,7 @@ func Run() error {
 		MaxPasswordHashes:   cfg.MaxPasswordHashes,
 		LoginRateLimitRPS:   cfg.LoginRateLimitRPS,
 		LoginRateLimitBurst: cfg.LoginRateLimitBurst,
+		TrustedProxyCIDRs:   cfg.TrustedProxyCIDRs,
 	})
 
 	srv := &http.Server{

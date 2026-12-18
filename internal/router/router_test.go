@@ -363,3 +363,67 @@ func TestRouterIgnoresUntrustedForwardedHeaders(t *testing.T) {
 		t.Fatalf("client IP = %q, want direct peer 192.0.2.1", got)
 	}
 }
+
+func TestRouterTrustedProxyRateLimitIsolation(t *testing.T) {
+	deps := newTestRouterDeps(stubDBPinger{}, stubDBPinger{})
+	deps.LoginRateLimitRPS = 0.001
+	deps.LoginRateLimitBurst = 1
+	deps.TrustedProxyCIDRs = []string{"127.0.0.1/32"}
+	r := New(deps)
+
+	// 1. First client IP behind trusted proxy consumes its burst=1 bucket, 2nd triggers 429.
+	req1 := httptest.NewRequest(http.MethodPost, "/api/v1/login", strings.NewReader(`{}`))
+	req1.RemoteAddr = "127.0.0.1:41000"
+	req1.Header.Set("X-Forwarded-For", "198.51.100.10")
+	rec1 := httptest.NewRecorder()
+	r.ServeHTTP(rec1, req1)
+	if rec1.Code == http.StatusTooManyRequests {
+		t.Fatalf("first request for client 1 should not be rate limited")
+	}
+
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/login", strings.NewReader(`{}`))
+	req2.RemoteAddr = "127.0.0.1:41000"
+	req2.Header.Set("X-Forwarded-For", "198.51.100.10")
+	rec2 := httptest.NewRecorder()
+	r.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusTooManyRequests {
+		t.Fatalf("second request for client 1 status = %d, want 429", rec2.Code)
+	}
+
+	// 2. Second client IP behind the same trusted proxy has an independent bucket.
+	req3 := httptest.NewRequest(http.MethodPost, "/api/v1/login", strings.NewReader(`{}`))
+	req3.RemoteAddr = "127.0.0.1:41001"
+	req3.Header.Set("X-Forwarded-For", "198.51.100.20")
+	rec3 := httptest.NewRecorder()
+	r.ServeHTTP(rec3, req3)
+	if rec3.Code == http.StatusTooManyRequests {
+		t.Fatalf("first request for client 2 behind proxy should not be rate limited")
+	}
+
+	// 3. Untrusted direct peer cannot spoof X-Forwarded-For to bypass its bucket.
+	req4 := httptest.NewRequest(http.MethodPost, "/api/v1/login", strings.NewReader(`{}`))
+	req4.RemoteAddr = "192.0.2.55:41000"
+	req4.Header.Set("X-Forwarded-For", "203.0.113.1")
+	rec4 := httptest.NewRecorder()
+	r.ServeHTTP(rec4, req4)
+	if rec4.Code == http.StatusTooManyRequests {
+		t.Fatalf("first request from untrusted peer should not be rate limited")
+	}
+
+	req5 := httptest.NewRequest(http.MethodPost, "/api/v1/login", strings.NewReader(`{}`))
+	req5.RemoteAddr = "192.0.2.55:41000"
+	req5.Header.Set("X-Forwarded-For", "203.0.113.2")
+	rec5 := httptest.NewRecorder()
+	r.ServeHTTP(rec5, req5)
+	if rec5.Code != http.StatusTooManyRequests {
+		t.Fatalf("second request from untrusted peer with spoofed XFF status = %d, want 429", rec5.Code)
+	}
+}
+
+func TestRouterNewWithErrorRejectsInvalidProxyCIDR(t *testing.T) {
+	deps := newTestRouterDeps(stubDBPinger{}, stubDBPinger{})
+	deps.TrustedProxyCIDRs = []string{"invalid-cidr"}
+	if _, err := NewWithError(deps); err == nil {
+		t.Fatal("expected NewWithError to fail on invalid TrustedProxyCIDRs")
+	}
+}

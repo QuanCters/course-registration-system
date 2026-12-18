@@ -1,6 +1,7 @@
 package router
 
 import (
+	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -17,6 +18,7 @@ type Deps struct {
 	Logger              *slog.Logger
 	LoginRateLimitRPS   float64
 	LoginRateLimitBurst int
+	TrustedProxyCIDRs   []string
 	Health              *handler.HealthHandler
 	IAM                 *handler.IAMHandler
 	Admin               *admin.Handler
@@ -26,11 +28,26 @@ type Deps struct {
 
 // New constructs the Gin engine with observability, security limits, healthchecks, and /api/v1 routes.
 func New(deps Deps) *gin.Engine {
+	r, err := NewWithError(deps)
+	if err != nil {
+		panic(err)
+	}
+	return r
+}
+
+// NewWithError constructs the Gin engine and returns an error if trusted proxy configuration is invalid.
+func NewWithError(deps Deps) (*gin.Engine, error) {
 	r := gin.New()
 	r.Use(middleware.RequestID(), middleware.Logger(deps.Logger), middleware.Recovery())
 
-	// Trust the direct peer only until a reverse proxy is configured explicitly.
-	r.SetTrustedProxies(nil)
+	// Trust only explicitly configured internal proxies; nil trusts only the direct peer.
+	var proxies []string
+	if len(deps.TrustedProxyCIDRs) > 0 {
+		proxies = deps.TrustedProxyCIDRs
+	}
+	if err := r.SetTrustedProxies(proxies); err != nil {
+		return nil, fmt.Errorf("configure trusted proxies: %w", err)
+	}
 	r.HandleMethodNotAllowed = true
 
 	r.NoRoute(func(c *gin.Context) {
@@ -69,5 +86,5 @@ func New(deps Deps) *gin.Engine {
 	authed.GET("/registrar/corequisite-reviews", deps.Registration.ListCorequisiteReviews)
 	authed.POST("/registrar/cancel-section", deps.Registration.CancelUnderfilledSection)
 
-	return r
+	return r, nil
 }

@@ -28,6 +28,7 @@ func TestLoadDefaults(t *testing.T) {
 		"MAX_PASSWORD_HASHES",
 		"LOGIN_RATE_LIMIT_RPS",
 		"LOGIN_RATE_LIMIT_BURST",
+		"TRUSTED_PROXY_CIDRS",
 		"MIGRATION_DATABASE_URL",
 	)
 
@@ -43,7 +44,8 @@ func TestLoadDefaults(t *testing.T) {
 		cfg.AuthDBMaxConns != 2 ||
 		cfg.MaxPasswordHashes != 4 ||
 		cfg.LoginRateLimitRPS != 20 ||
-		cfg.LoginRateLimitBurst != 40 {
+		cfg.LoginRateLimitBurst != 40 ||
+		len(cfg.TrustedProxyCIDRs) != 0 {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 }
@@ -89,6 +91,7 @@ func TestLoadIgnoresMigrationDatabaseURL(t *testing.T) {
 		"MAX_PASSWORD_HASHES",
 		"LOGIN_RATE_LIMIT_RPS",
 		"LOGIN_RATE_LIMIT_BURST",
+		"TRUSTED_PROXY_CIDRS",
 	)
 
 	cfgType := reflect.TypeOf(Config{})
@@ -134,6 +137,7 @@ func TestLoadRejectsInvalidEnvironment(t *testing.T) {
 		"MAX_PASSWORD_HASHES",
 		"LOGIN_RATE_LIMIT_RPS",
 		"LOGIN_RATE_LIMIT_BURST",
+		"TRUSTED_PROXY_CIDRS",
 		"MIGRATION_DATABASE_URL",
 	)
 	for _, port := range []string{"", "abc", "0", "-1", "65536"} {
@@ -231,4 +235,40 @@ func TestLoadRejectsInvalidEnvironment(t *testing.T) {
 			t.Fatalf("Load() error leaked DSN password: %v", err)
 		}
 	})
+}
+
+func TestLoadTrustedProxyCIDRs(t *testing.T) {
+	unsetEnv(t, "PORT", "GIN_MODE", "DATABASE_URL", "AUTH_DATABASE_URL", "DB_MAX_CONNS", "AUTH_DB_MAX_CONNS", "MAX_PASSWORD_HASHES", "LOGIN_RATE_LIMIT_RPS", "LOGIN_RATE_LIMIT_BURST", "TRUSTED_PROXY_CIDRS")
+
+	t.Setenv("TRUSTED_PROXY_CIDRS", "127.0.0.1/32, 172.18.0.10")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() failed: %v", err)
+	}
+	want := []string{"127.0.0.1/32", "172.18.0.10"}
+	if !reflect.DeepEqual(cfg.TrustedProxyCIDRs, want) {
+		t.Fatalf("TrustedProxyCIDRs = %#v, want %#v", cfg.TrustedProxyCIDRs, want)
+	}
+
+	t.Setenv("TRUSTED_PROXY_CIDRS", "   ")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("Load() empty TRUSTED_PROXY_CIDRS failed: %v", err)
+	}
+	if cfg.TrustedProxyCIDRs != nil {
+		t.Fatalf("TrustedProxyCIDRs = %#v, want nil", cfg.TrustedProxyCIDRs)
+	}
+}
+
+func TestLoadRejectsInvalidTrustedProxyCIDRs(t *testing.T) {
+	unsetEnv(t, "PORT", "GIN_MODE", "DATABASE_URL", "AUTH_DATABASE_URL", "DB_MAX_CONNS", "AUTH_DB_MAX_CONNS", "MAX_PASSWORD_HASHES", "LOGIN_RATE_LIMIT_RPS", "LOGIN_RATE_LIMIT_BURST", "TRUSTED_PROXY_CIDRS")
+
+	for _, raw := range []string{"not-an-ip", "127.0.0.1/33", "10.0.0.1,,10.0.0.2"} {
+		t.Run(raw, func(t *testing.T) {
+			t.Setenv("TRUSTED_PROXY_CIDRS", raw)
+			if _, err := Load(); err == nil {
+				t.Fatalf("expected error for TRUSTED_PROXY_CIDRS=%q", raw)
+			}
+		})
+	}
 }

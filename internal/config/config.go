@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"math"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -31,6 +32,7 @@ type Config struct {
 	MaxPasswordHashes   int
 	LoginRateLimitRPS   float64
 	LoginRateLimitBurst int
+	TrustedProxyCIDRs   []string
 }
 
 // Load reads process environment variables. It does not read a .env file.
@@ -86,6 +88,11 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	trustedProxyCIDRs, err := parseTrustedProxyCIDRs(envOrDefault("TRUSTED_PROXY_CIDRS", ""))
+	if err != nil {
+		return Config{}, err
+	}
+
 	return Config{
 		Address:             ":" + strconv.Itoa(port),
 		GinMode:             mode,
@@ -96,6 +103,7 @@ func Load() (Config, error) {
 		MaxPasswordHashes:   maxPasswordHashes,
 		LoginRateLimitRPS:   loginRateLimitRPS,
 		LoginRateLimitBurst: loginRateLimitBurst,
+		TrustedProxyCIDRs:   trustedProxyCIDRs,
 	}, nil
 }
 
@@ -142,4 +150,25 @@ func envOrDefault(key, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func parseTrustedProxyCIDRs(raw string) ([]string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	cidrs := make([]string, 0, len(parts))
+	for _, part := range parts {
+		item := strings.TrimSpace(part)
+		if item == "" {
+			return nil, fmt.Errorf("TRUSTED_PROXY_CIDRS must not contain empty entries")
+		}
+		if _, err := netip.ParsePrefix(item); err != nil {
+			if _, addrErr := netip.ParseAddr(item); addrErr != nil {
+				return nil, fmt.Errorf("TRUSTED_PROXY_CIDRS entry %q must be a valid IP or CIDR", item)
+			}
+		}
+		cidrs = append(cidrs, item)
+	}
+	return cidrs, nil
 }
