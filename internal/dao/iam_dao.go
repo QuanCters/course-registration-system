@@ -105,3 +105,49 @@ func (d *IAMDAO) SetRole(ctx context.Context, digest middleware.SessionDigest, u
 	}
 	return nil
 }
+
+// CreateUser persists a new user with an Argon2id hash via api.create_user without auto-retry.
+func (d *IAMDAO) CreateUser(ctx context.Context, digest middleware.SessionDigest, input entity.CreateUserInput) (entity.CreatedUser, error) {
+	userID, err := d.appQuerier.CreateUser(ctx, database.CreateUserParams{
+		TokenDigest:  digest.Bytes(),
+		Username:     input.Username,
+		PasswordHash: input.PasswordHash,
+		StudentID:    convertPtr[entity.StudentID, int64](input.StudentID),
+	})
+	if err != nil {
+		return entity.CreatedUser{}, mapAdminWritePgError("create user", err)
+	}
+	return entity.CreatedUser{
+		UserID:    entity.UserID(userID),
+		Username:  input.Username,
+		StudentID: copyPtr(input.StudentID),
+	}, nil
+}
+
+// LinkStudent links or unlinks studentID on userID via api.link_user_student without auto-retry.
+func (d *IAMDAO) LinkStudent(ctx context.Context, digest middleware.SessionDigest, userID entity.UserID, studentID *entity.StudentID) error {
+	err := d.appQuerier.LinkUserStudent(ctx, database.LinkUserStudentParams{
+		TokenDigest: digest.Bytes(),
+		UserID:      int64(userID),
+		StudentID:   convertPtr[entity.StudentID, int64](studentID),
+	})
+	if err != nil {
+		return mapAdminWritePgError("link student", err)
+	}
+	return nil
+}
+
+func mapAdminWritePgError(op string, err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch pgErr.Code {
+		case "23503", "P0002":
+			return fmt.Errorf("%s: %w", op, httpx.ErrNotFound)
+		case "23505":
+			return fmt.Errorf("%s: %w", op, httpx.ErrConflict)
+		case "22004":
+			return fmt.Errorf("%s: %w", op, httpx.ErrInvalidRequest)
+		}
+	}
+	return fmt.Errorf("%s: %w", op, err)
+}

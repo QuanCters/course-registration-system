@@ -29,3 +29,17 @@ type SessionResult struct {
 	AccessToken string
 	ExpiresAt   time.Time
 }
+
+// CreateUserInput holds validated inputs and Argon2id hash for creating a new user account.
+type CreateUserInput struct {
+	Username     string
+	PasswordHash string
+	StudentID    *StudentID
+}
+
+// CreatedUser represents the newly created user account returned by api.create_user.
+type CreatedUser struct {
+	UserID    UserID
+	Username  string
+	StudentID *StudentID
+}

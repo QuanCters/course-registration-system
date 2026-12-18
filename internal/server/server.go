@@ -48,7 +48,7 @@ func NewHandler(appStore, authStore *database.Store, opts Options) *gin.Engine {
 		AppQuerier:  appStore.Queries(),
 	})
 	iamSvc := service.NewIAMService(iamDAO, opts.MaxPasswordHashes)
-	adminSvc := admin.NewService(iamDAO)
+	adminSvc := admin.NewService(iamDAO, service.PasswordHash)
 
 	schedulingDAO := dao.NewSchedulingDAO(appStore.Queries())
 	schedulingSvc := service.NewSchedulingService(schedulingDAO)

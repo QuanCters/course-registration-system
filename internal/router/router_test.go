@@ -60,6 +60,14 @@ func (s stubIAMStore) SetRole(context.Context, middleware.SessionDigest, entity.
 	return nil
 }
 
+func (s stubIAMStore) CreateUser(context.Context, middleware.SessionDigest, entity.CreateUserInput) (entity.CreatedUser, error) {
+	return entity.CreatedUser{}, nil
+}
+
+func (s stubIAMStore) LinkStudent(context.Context, middleware.SessionDigest, entity.UserID, *entity.StudentID) error {
+	return nil
+}
+
 type stubSchedulingStore struct{}
 
 func (stubSchedulingStore) ListClassOptions(context.Context, middleware.SessionDigest, entity.OfferingID) ([]entity.ClassOption, error) {
@@ -100,7 +108,7 @@ func newTestRouterDeps(pingers ...handler.DBPinger) Deps {
 		LoginRateLimitBurst: 40,
 		Health:              handler.NewHealthHandler(pingers...),
 		IAM:                 handler.NewIAMHandler(service.NewIAMService(iamStore, 1)),
-		Admin:               admin.NewHandler(admin.NewService(iamStore)),
+		Admin:               admin.NewHandler(admin.NewService(iamStore, service.PasswordHash)),
 		Scheduling:          handler.NewSchedulingHandler(service.NewSchedulingService(stubSchedulingStore{})),
 		Registration:        handler.NewRegistrationHandler(service.NewRegistrationService(stubRegistrationStore{})),
 	}
@@ -235,6 +243,9 @@ func TestRouterAPIV1RoutesAndAuth(t *testing.T) {
 		path   string
 	}{
 		{"logout", http.MethodPost, "/api/v1/logout"},
+		{"admin create user", http.MethodPost, "/api/v1/admin/users"},
+		{"admin link student", http.MethodPut, "/api/v1/admin/users/1/student"},
+		{"admin unlink student", http.MethodDelete, "/api/v1/admin/users/1/student"},
 		{"admin set role", http.MethodPut, "/api/v1/admin/users/1/roles/registrar"},
 		{"list offering sections", http.MethodGet, "/api/v1/offerings/1/sections"},
 		{"request section", http.MethodPost, "/api/v1/registrations"},
