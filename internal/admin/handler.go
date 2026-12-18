@@ -12,8 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// SetRoleRequest is the JSON request payload for PUT /api/v1/admin/users/:id/roles/:role.
-type SetRoleRequest struct {
+type setRoleRequest struct {
 	Enabled *bool `json:"enabled"`
 }
 
@@ -47,7 +46,7 @@ func (h *Handler) SetRole(c *gin.Context) {
 		return
 	}
 
-	var req SetRoleRequest
+	var req setRoleRequest
 	if !httpx.DecodeStrictJSON(c, &req) {
 		return
 	}

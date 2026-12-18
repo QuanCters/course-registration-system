@@ -10,8 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// LoginRequest is the JSON request payload for POST /api/v1/login.
-type LoginRequest struct {
+type loginRequest struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
 }
@@ -34,7 +33,7 @@ func NewIAMHandler(svc *service.IAMService) *IAMHandler {
 
 // Login handles POST /api/v1/login.
 func (h *IAMHandler) Login(c *gin.Context) {
-	var req LoginRequest
+	var req loginRequest
 	if !httpx.DecodeStrictJSON(c, &req) {
 		return
 	}

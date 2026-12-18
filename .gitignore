@@ -13,4 +13,5 @@ coverage.html
 # Editor and OS files
 .idea/
 .vscode/
+.zed/
 .DS_Store
