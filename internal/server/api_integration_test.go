@@ -148,7 +148,7 @@ func TestAPIEndToEndIntegration(t *testing.T) {
 			         AND has_schema_privilege(n.oid, 'USAGE,CREATE')
 			   )
 			   AND (
-			       SELECT count(*) = 11
+			       SELECT count(*) = 17
 			          AND bool_and(has_function_privilege(p.oid, 'EXECUTE')
 			              = ((p.proname IN ('login_material', 'open_session')) = $1::boolean))
 			       FROM pg_proc p
@@ -570,4 +570,247 @@ func TestAPIEndToEndIntegration(t *testing.T) {
 	if err := ownerPool.QueryRow(ctx, `SELECT count(*) FROM audit.enrollment_count_mismatches`).Scan(&mismatches); err != nil || mismatches != 0 {
 		t.Fatalf("enrollment count mismatches = %d, err = %v", mismatches, err)
 	}
+}
+
+func TestMilestone1AdminDiscoveryAndTrustedProxyIntegration(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	env := setupRuleEnv(ctx, t, 8, 4)
+
+	var stu1ID, stu2ID, semID, offLTTHID, offPctID, secLTTHID, lab1ID, lab2ID, secLTFullID, secLTOpenID int64
+	if err := env.ownerPool.QueryRow(ctx, `
+		WITH f AS (INSERT INTO academic.faculties(code, name) VALUES ('M1F', 'CNTT') RETURNING id),
+		     m AS (INSERT INTO academic.majors(faculty_id, code, name) SELECT id, 'M1M', 'KTPM' FROM f RETURNING id),
+		     k AS (INSERT INTO academic.cohorts(code, admission_year) VALUES ('K25', 2025) RETURNING id),
+		     s1 AS (INSERT INTO academic.students(student_code, full_name, cohort_id, major_id) SELECT 'SV001', 'Nguyễn Minh An', k.id, m.id FROM k, m RETURNING id),
+		     s2 AS (INSERT INTO academic.students(student_code, full_name, cohort_id, major_id) SELECT 'SV002', 'Trần Thảo Vy', k.id, m.id FROM k, m RETURNING id),
+		     sem AS (INSERT INTO scheduling.semesters(code, default_max_credits) VALUES ('DEV-251', 21) RETURNING id),
+		     c1 AS (INSERT INTO catalog.courses(code, name, credits, is_common) VALUES ('CS101', 'Cấu trúc dữ liệu', 4, true) RETURNING id),
+		     c2 AS (INSERT INTO catalog.courses(code, name, credits, is_common) VALUES ('PCT100%', 'Môn 100%_test', 3, true) RETURNING id),
+		     o1 AS (INSERT INTO scheduling.course_offerings(course_id, semester_id) SELECT c1.id, sem.id FROM c1, sem RETURNING id),
+		     o2 AS (INSERT INTO scheduling.course_offerings(course_id, semester_id) SELECT c2.id, sem.id FROM c2, sem RETURNING id),
+		     sec1 AS (INSERT INTO scheduling.sections(offering_id, code, capacity, has_lab) SELECT id, 'L01', 2, true FROM o1 RETURNING id),
+		     l1 AS (INSERT INTO scheduling.lab_sections(section_id, code, capacity) SELECT id, 'TH1', 1 FROM sec1 RETURNING id),
+		     l2 AS (INSERT INTO scheduling.lab_sections(section_id, code, capacity) SELECT id, 'TH2', 2 FROM sec1 RETURNING id),
+		     sec2f AS (INSERT INTO scheduling.sections(offering_id, code, capacity, has_lab) SELECT id, 'L01', 1, false FROM o2 RETURNING id),
+		     sec2o AS (INSERT INTO scheduling.sections(offering_id, code, capacity, has_lab) SELECT id, 'L02', 5, false FROM o2 RETURNING id)
+		SELECT
+			(SELECT id FROM s1), (SELECT id FROM s2), (SELECT id FROM sem),
+			(SELECT id FROM o1), (SELECT id FROM o2), (SELECT id FROM sec1),
+			(SELECT id FROM l1), (SELECT id FROM l2), (SELECT id FROM sec2f), (SELECT id FROM sec2o)
+	`).Scan(&stu1ID, &stu2ID, &semID, &offLTTHID, &offPctID, &secLTTHID, &lab1ID, &lab2ID, &secLTFullID, &secLTOpenID); err != nil {
+		t.Fatalf("seed M1 integration fixture: %v", err)
+	}
+	if _, err := env.ownerPool.Exec(ctx, `
+		UPDATE registration.registration_periods
+		SET opens_at = now() - interval '1 hour', closes_at = now() + interval '1 hour'
+		WHERE semester_id = $1 AND phase = 'official'
+	`, semID); err != nil {
+		t.Fatalf("open official window: %v", err)
+	}
+
+	_, adminTok := env.createUserAndLogin(ctx, t, "m1_admin", nil, "admin")
+
+	// 1. Admin creates user, tests conflict, links & unlinks student, verifies auth_version invalidation.
+	w := doJSONRequest(env.router, http.MethodPost, "/api/v1/admin/users", fmt.Sprintf(`{"username":"m1_sv1","password":"Password123!","student_id":%d}`, stu1ID), adminTok)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create user status=%d body=%s", w.Code, w.Body.String())
+	}
+	createdUser := decodeJSON[struct {
+		UserID    int64  `json:"user_id"`
+		Username  string `json:"username"`
+		StudentID *int64 `json:"student_id"`
+	}](t, w)
+	if createdUser.UserID <= 0 || createdUser.StudentID == nil || *createdUser.StudentID != stu1ID {
+		t.Fatalf("unexpected created user: %+v", createdUser)
+	}
+
+	if w := doJSONRequest(env.router, http.MethodPost, "/api/v1/admin/users", `{"username":"M1_SV1","password":"Password123!"}`, adminTok); w.Code != http.StatusConflict {
+		t.Fatalf("duplicate username status=%d, want 409", w.Code)
+	}
+	if w := doJSONRequest(env.router, http.MethodPut, fmt.Sprintf("/api/v1/admin/users/%d/roles/student", createdUser.UserID), `{"enabled":true}`, adminTok); w.Code != http.StatusNoContent {
+		t.Fatalf("set student role status=%d, want 204", w.Code)
+	}
+
+	loginBody := `{"username":"m1_sv1","password":"Password123!"}`
+	w = doJSONRequest(env.router, http.MethodPost, "/api/v1/login", loginBody, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("sv1 login status=%d body=%s", w.Code, w.Body.String())
+	}
+	sv1TokOld := decodeJSON[handler.LoginResponse](t, w).AccessToken
+
+	// Link to stu2 bumps auth_version and invalidates old token -> 401.
+	if w := doJSONRequest(env.router, http.MethodPut, fmt.Sprintf("/api/v1/admin/users/%d/student", createdUser.UserID), fmt.Sprintf(`{"student_id":%d}`, stu2ID), adminTok); w.Code != http.StatusNoContent {
+		t.Fatalf("link student 2 status=%d, want 204", w.Code)
+	}
+	if w := doJSONRequest(env.router, http.MethodGet, "/api/v1/me", "", sv1TokOld); w.Code != http.StatusUnauthorized {
+		t.Fatalf("old token after student link change status=%d, want 401", w.Code)
+	}
+	// Unlink and re-link stu1, then login fresh.
+	if w := doJSONRequest(env.router, http.MethodDelete, fmt.Sprintf("/api/v1/admin/users/%d/student", createdUser.UserID), "", adminTok); w.Code != http.StatusNoContent {
+		t.Fatalf("unlink student status=%d, want 204", w.Code)
+	}
+	if w := doJSONRequest(env.router, http.MethodPut, fmt.Sprintf("/api/v1/admin/users/%d/student", createdUser.UserID), fmt.Sprintf(`{"student_id":%d}`, stu1ID), adminTok); w.Code != http.StatusNoContent {
+		t.Fatalf("relink student 1 status=%d, want 204", w.Code)
+	}
+	sv1Tok := decodeJSON[handler.LoginResponse](t, doJSONRequest(env.router, http.MethodPost, "/api/v1/login", loginBody, "")).AccessToken
+
+	// 2. /me, /semesters, /offerings discovery endpoints.
+	me := decodeJSON[struct {
+		UserID      int64    `json:"user_id"`
+		StudentID   *int64   `json:"student_id"`
+		StudentCode *string  `json:"student_code"`
+		Roles       []string `json:"roles"`
+		Permissions []string `json:"permissions"`
+	}](t, doJSONRequest(env.router, http.MethodGet, "/api/v1/me", "", sv1Tok))
+	if me.StudentID == nil || *me.StudentID != stu1ID || me.StudentCode == nil || *me.StudentCode != "SV001" || !slices.Contains(me.Permissions, "catalog.read") {
+		t.Fatalf("unexpected /me response: %+v", me)
+	}
+
+	sems := decodeJSON[struct {
+		Items []struct {
+			SemesterID   int64 `json:"semester_id"`
+			ActivePeriod *struct {
+				Phase       string `json:"phase"`
+				CanRegister bool   `json:"can_register"`
+				CanSwitch   bool   `json:"can_switch"`
+				CanCancel   bool   `json:"can_cancel"`
+			} `json:"active_period"`
+			Periods []any `json:"periods"`
+		} `json:"items"`
+	}](t, doJSONRequest(env.router, http.MethodGet, "/api/v1/semesters", "", sv1Tok))
+	if len(sems.Items) != 1 || sems.Items[0].ActivePeriod == nil || sems.Items[0].ActivePeriod.Phase != "official" || !sems.Items[0].ActivePeriod.CanRegister || len(sems.Items[0].Periods) != 3 {
+		t.Fatalf("unexpected /semesters response: %+v", sems)
+	}
+
+	// Literal % and _ escaping + LT-TH available_seats non-double-count + out-of-range page total.
+	type offeringsResp struct {
+		Items []struct {
+			OfferingID     int64  `json:"offering_id"`
+			CourseCode     string `json:"course_code"`
+			AvailableSeats int32  `json:"available_seats"`
+		} `json:"items"`
+		Total int64 `json:"total"`
+	}
+	pctOff := decodeJSON[offeringsResp](t, doJSONRequest(env.router, http.MethodGet, fmt.Sprintf("/api/v1/semesters/%d/offerings?q=100%%25_test", semID), "", sv1Tok))
+	if pctOff.Total != 1 || len(pctOff.Items) != 1 || pctOff.Items[0].OfferingID != offPctID {
+		t.Fatalf("unexpected escaped LIKE offerings response: %+v", pctOff)
+	}
+	ltthOff := decodeJSON[offeringsResp](t, doJSONRequest(env.router, http.MethodGet, fmt.Sprintf("/api/v1/semesters/%d/offerings?q=CS101", semID), "", sv1Tok))
+	if len(ltthOff.Items) != 1 || ltthOff.Items[0].OfferingID != offLTTHID || ltthOff.Items[0].AvailableSeats != 2 {
+		t.Fatalf("unexpected LT-TH offerings seat count: %+v", ltthOff)
+	}
+	emptyPage := decodeJSON[offeringsResp](t, doJSONRequest(env.router, http.MethodGet, fmt.Sprintf("/api/v1/semesters/%d/offerings?page=10&page_size=20", semID), "", sv1Tok))
+	if len(emptyPage.Items) != 0 || emptyPage.Total != 2 {
+		t.Fatalf("empty out-of-range page expected items=0 total=2, got %+v", emptyPage)
+	}
+	if w := doJSONRequest(env.router, http.MethodGet, "/api/v1/semesters/999999/offerings", "", sv1Tok); w.Code != http.StatusNotFound {
+		t.Fatalf("unknown semester offerings status=%d, want 404", w.Code)
+	}
+
+	// 3. Detailed enrollments + switching edge cases (P1018, P1006, P1004, P1005, adjustment P1014).
+	_, sv2Tok := env.createUserAndLogin(ctx, t, "m1_sv2", &stu2ID, "student")
+
+	// sv2 takes the only seat in TH1 (cap=1) and the only seat in MATH/PCT L01 (cap=1).
+	if w := doJSONRequest(env.router, http.MethodPost, "/api/v1/registrations", fmt.Sprintf(`{"section_id":%d,"lab_id":%d}`, secLTTHID, lab1ID), sv2Tok); w.Code != http.StatusOK {
+		t.Fatalf("sv2 take TH1 status=%d body=%s", w.Code, w.Body.String())
+	}
+	if w := doJSONRequest(env.router, http.MethodPost, "/api/v1/registrations", fmt.Sprintf(`{"section_id":%d}`, secLTFullID), sv2Tok); w.Code != http.StatusOK {
+		t.Fatalf("sv2 take L01 status=%d body=%s", w.Code, w.Body.String())
+	}
+
+	// sv1 registers TH2 and L02.
+	recTH2 := decodeJSON[ruleReceipt](t, doJSONRequest(env.router, http.MethodPost, "/api/v1/registrations", fmt.Sprintf(`{"section_id":%d,"lab_id":%d}`, secLTTHID, lab2ID), sv1Tok))
+	if !recTH2.Accepted || recTH2.EnrollmentID == nil {
+		t.Fatalf("sv1 register TH2 failed: %+v", recTH2)
+	}
+	recL02 := decodeJSON[ruleReceipt](t, doJSONRequest(env.router, http.MethodPost, "/api/v1/registrations", fmt.Sprintf(`{"section_id":%d}`, secLTOpenID), sv1Tok))
+	if !recL02.Accepted || recL02.EnrollmentID == nil {
+		t.Fatalf("sv1 register L02 failed: %+v", recL02)
+	}
+
+	// Same-section lab switch without existing_id -> 409 P1018.
+	w = doJSONRequest(env.router, http.MethodPost, "/api/v1/registrations", fmt.Sprintf(`{"section_id":%d,"lab_id":%d}`, secLTTHID, lab1ID), sv1Tok)
+	if w.Code != http.StatusConflict || decodeJSON[httpx.ErrorResponse](t, w).Code != "P1018" {
+		t.Fatalf("switch without existing_id expected 409 P1018, got %d %s", w.Code, w.Body.String())
+	}
+
+	// Switch TH2 -> full TH1 -> 409 P1006 receipt, keeping TH2 active.
+	w = doJSONRequest(env.router, http.MethodPost, "/api/v1/registrations", fmt.Sprintf(`{"section_id":%d,"lab_id":%d,"existing_id":%d}`, secLTTHID, lab1ID, *recTH2.EnrollmentID), sv1Tok)
+	if w.Code != http.StatusConflict || decodeJSON[ruleReceipt](t, w).ResultCode != "P1006" {
+		t.Fatalf("switch to full TH1 expected 409 P1006, got %d %s", w.Code, w.Body.String())
+	}
+
+	// Identical switch TH2 -> TH2 -> 409 P1004.
+	w = doJSONRequest(env.router, http.MethodPost, "/api/v1/registrations", fmt.Sprintf(`{"section_id":%d,"lab_id":%d,"existing_id":%d}`, secLTTHID, lab2ID, *recTH2.EnrollmentID), sv1Tok)
+	if w.Code != http.StatusConflict || decodeJSON[ruleReceipt](t, w).ResultCode != "P1004" {
+		t.Fatalf("identical switch expected 409 P1004, got %d %s", w.Code, w.Body.String())
+	}
+
+	// LT-only switch L02 -> full L01 -> 409 P1005.
+	w = doJSONRequest(env.router, http.MethodPost, "/api/v1/registrations", fmt.Sprintf(`{"section_id":%d,"existing_id":%d}`, secLTFullID, *recL02.EnrollmentID), sv1Tok)
+	if w.Code != http.StatusConflict || decodeJSON[ruleReceipt](t, w).ResultCode != "P1005" {
+		t.Fatalf("switch to full L01 expected 409 P1005, got %d %s", w.Code, w.Body.String())
+	}
+
+	// Verify /enrollments/details preserves course/section/lab codes for TH2 and L02.
+	details := decodeJSON[struct {
+		Items []struct {
+			EnrollmentID int64   `json:"enrollment_id"`
+			CourseCode   string  `json:"course_code"`
+			SectionCode  string  `json:"section_code"`
+			LabCode      *string `json:"lab_code"`
+			Status       string  `json:"status"`
+		} `json:"items"`
+	}](t, doJSONRequest(env.router, http.MethodGet, fmt.Sprintf("/api/v1/enrollments/details?semester_id=%d", semID), "", sv1Tok))
+	if len(details.Items) != 2 || details.Items[0].CourseCode != "CS101" || details.Items[0].LabCode == nil || *details.Items[0].LabCode != "TH2" || details.Items[1].LabCode != nil {
+		t.Fatalf("unexpected /enrollments/details response: %+v", details)
+	}
+
+	// Move to adjustment phase: switch allowed (when seats available), new register rejected P1014.
+	if _, err := env.ownerPool.Exec(ctx, `
+		UPDATE registration.registration_periods
+		SET opens_at = CASE WHEN phase = 'official' THEN now() - interval '2 hours' WHEN phase = 'adjustment' THEN now() - interval '10 minutes' ELSE NULL END,
+		    closes_at = CASE WHEN phase = 'official' THEN now() - interval '1 hour' WHEN phase = 'adjustment' THEN now() + interval '1 hour' ELSE NULL END
+		WHERE semester_id = $1
+	`, semID); err != nil {
+		t.Fatalf("switch to adjustment phase: %v", err)
+	}
+	if w := doJSONRequest(env.router, http.MethodPost, "/api/v1/registrations/cancel", fmt.Sprintf(`{"enrollment_id":%d}`, *recL02.EnrollmentID), sv1Tok); w.Code != http.StatusNoContent {
+		t.Fatalf("cancel in adjustment status=%d body=%s", w.Code, w.Body.String())
+	}
+	w = doJSONRequest(env.router, http.MethodPost, "/api/v1/registrations", fmt.Sprintf(`{"section_id":%d}`, secLTOpenID), sv1Tok)
+	if w.Code != http.StatusConflict || decodeJSON[ruleReceipt](t, w).ResultCode != "P1014" {
+		t.Fatalf("register in adjustment expected 409 P1014, got %d %s", w.Code, w.Body.String())
+	}
+
+	// 4. Trusted proxy rate-limit split across 2 forwarded client IPs.
+	proxyRouter := NewHandler(database.NewStore(env.appPool), database.NewStore(env.authPool), Options{
+		Logger:              slog.New(slog.NewTextHandler(io.Discard, nil)),
+		MaxPasswordHashes:   4,
+		LoginRateLimitRPS:   0.001,
+		LoginRateLimitBurst: 1,
+		TrustedProxyCIDRs:   []string{"127.0.0.1/32"},
+	})
+	doProxyLogin := func(remoteAddr, xff string) int {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/login", strings.NewReader(loginBody))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = remoteAddr
+		req.Header.Set("X-Forwarded-For", xff)
+		rec := httptest.NewRecorder()
+		proxyRouter.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if code := doProxyLogin("127.0.0.1:41000", "198.51.100.10"); code != http.StatusOK {
+		t.Fatalf("proxy login 1 code=%d, want 200", code)
+	}
+	if code := doProxyLogin("127.0.0.1:41000", "198.51.100.10"); code != http.StatusTooManyRequests {
+		t.Fatalf("proxy login 1 repeat code=%d, want 429", code)
+	}
+	if code := doProxyLogin("127.0.0.1:41001", "198.51.100.20"); code != http.StatusOK {
+		t.Fatalf("proxy login 2 (different XFF IP) code=%d, want 200", code)
+	}
+
+	env.assertZeroMismatches(ctx, t)
 }

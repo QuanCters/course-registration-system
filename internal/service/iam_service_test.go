@@ -40,6 +40,10 @@ func (s *stubIAMStore) Logout(ctx context.Context, digest middleware.SessionDige
 	return s.logoutFn(ctx, digest)
 }
 
+func (s *stubIAMStore) Me(context.Context, middleware.SessionDigest) (entity.ActorProfile, error) {
+	return entity.ActorProfile{}, nil
+}
+
 func TestPasswordHash(t *testing.T) {
 	hash, err := PasswordHash("s3cret-pass!")
 	if err != nil {

@@ -1,5 +1,7 @@
 package entity
 
+import "time"
+
 // OfferingID identifies a course offering record.
 type OfferingID int64
 
@@ -24,4 +26,60 @@ type ClassOption struct {
 	SectionRemaining  int32
 	LabRemaining      *int32
 	AvailableSeats    int32
+}
+
+// SemesterPeriod describes a registration phase window and allowed actions for a semester.
+type SemesterPeriod struct {
+	PeriodID    int64
+	Phase       string
+	OpensAt     *time.Time
+	ClosesAt    *time.Time
+	CanRegister bool
+	CanSwitch   bool
+	CanCancel   bool
+}
+
+// SemesterSummary describes a semester, optional active registration period, and all phase windows.
+type SemesterSummary struct {
+	SemesterID           SemesterID
+	Code                 string
+	DefaultMaxCredits    int16
+	MinCredits           *int16
+	AcademicYearStart    *int16
+	TermNo               *int16
+	TermType             *string
+	Week1Monday          *string
+	TeachingWeeks        *int16
+	EffectiveCreditLimit *int16
+	ActivePeriod         *SemesterPeriod
+	Periods              []SemesterPeriod
+}
+
+// OfferingSearchInput holds validated search and pagination parameters for listing offerings in a semester.
+type OfferingSearchInput struct {
+	SemesterID SemesterID
+	Query      string
+	Page       int32
+	PageSize   int32
+}
+
+// CourseOfferingSummary summarizes an open course offering and its available seats.
+type CourseOfferingSummary struct {
+	OfferingID     OfferingID
+	SemesterID     SemesterID
+	CourseID       CourseID
+	CourseCode     string
+	CourseName     string
+	Credits        int16
+	IsCommon       bool
+	SectionCount   int32
+	AvailableSeats int32
+}
+
+// OfferingPage represents a paginated list of course offerings for a semester.
+type OfferingPage struct {
+	Items    []CourseOfferingSummary
+	Page     int32
+	PageSize int32
+	Total    int64
 }

@@ -7,7 +7,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"course-registration-system/internal/dao"
 	"course-registration-system/internal/database"
@@ -16,12 +18,16 @@ import (
 	"course-registration-system/internal/service"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 func newSchedulingTestRouter(h *SchedulingHandler) *gin.Engine {
 	r := gin.New()
 	authed := r.Group("/api/v1", middleware.BearerAuth())
+	authed.GET("/semesters", h.ListSemesters)
+	authed.GET("/semesters/:id/offerings", h.ListSemesterOfferings)
 	authed.GET("/offerings/:id/sections", h.ListOfferingSections)
 	return r
 }
@@ -34,7 +40,7 @@ func TestListOfferingSectionsValidationErrors(t *testing.T) {
 			called = true
 			return nil, nil
 		},
-	})
+	}, &fakeDBTX{})
 	r := newSchedulingTestRouter(NewSchedulingHandler(service.NewSchedulingService(schedDAO)))
 
 	cases := []struct {
@@ -71,7 +77,7 @@ func TestListOfferingSectionsValidationErrors(t *testing.T) {
 
 func TestListOfferingSectionsUnauthorized(t *testing.T) {
 	t.Run("missing bearer header via middleware returns 401", func(t *testing.T) {
-		schedDAO := dao.NewSchedulingDAO(&fakeQuerier{})
+		schedDAO := dao.NewSchedulingDAO(&fakeQuerier{}, &fakeDBTX{})
 		r := newSchedulingTestRouter(NewSchedulingHandler(service.NewSchedulingService(schedDAO)))
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/offerings/12/sections", nil)
@@ -87,7 +93,7 @@ func TestListOfferingSectionsUnauthorized(t *testing.T) {
 	})
 
 	t.Run("missing session digest in context returns 401", func(t *testing.T) {
-		schedDAO := dao.NewSchedulingDAO(&fakeQuerier{})
+		schedDAO := dao.NewSchedulingDAO(&fakeQuerier{}, &fakeDBTX{})
 		h := NewSchedulingHandler(service.NewSchedulingService(schedDAO))
 		r := gin.New()
 		r.GET("/api/v1/offerings/:id/sections", h.ListOfferingSections)
@@ -114,7 +120,7 @@ func TestListOfferingSectionsEmptyReturnsEmptyArray(t *testing.T) {
 			gotParams = arg
 			return nil, nil
 		},
-	})
+	}, &fakeDBTX{})
 	r := newSchedulingTestRouter(NewSchedulingHandler(service.NewSchedulingService(schedDAO)))
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/offerings/44/sections", nil)
@@ -178,7 +184,7 @@ func TestListOfferingSectionsWithAndWithoutLab(t *testing.T) {
 				},
 			}, nil
 		},
-	})
+	}, &fakeDBTX{})
 	r := newSchedulingTestRouter(NewSchedulingHandler(service.NewSchedulingService(schedDAO)))
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/offerings/99/sections", nil)
@@ -265,7 +271,7 @@ func TestListOfferingSectionsErrorsAndRetry(t *testing.T) {
 				attempts++
 				return nil, &pgconn.PgError{Code: "42501", Message: "permission denied"}
 			},
-		})
+		}, &fakeDBTX{})
 		r := newSchedulingTestRouter(NewSchedulingHandler(service.NewSchedulingService(schedDAO)))
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/offerings/10/sections", nil)
@@ -289,7 +295,7 @@ func TestListOfferingSectionsErrorsAndRetry(t *testing.T) {
 			classOptionsFn: func(context.Context, database.ClassOptionsParams) ([]database.SchedulingRegistrationOption, error) {
 				return nil, &pgconn.PgError{Code: "28000", Message: "invalid session"}
 			},
-		})
+		}, &fakeDBTX{})
 		r := newSchedulingTestRouter(NewSchedulingHandler(service.NewSchedulingService(schedDAO)))
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/offerings/10/sections", nil)
@@ -325,7 +331,7 @@ func TestListOfferingSectionsErrorsAndRetry(t *testing.T) {
 					},
 				}, nil
 			},
-		})
+		}, &fakeDBTX{})
 		r := newSchedulingTestRouter(NewSchedulingHandler(service.NewSchedulingService(schedDAO)))
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/offerings/10/sections", nil)
@@ -348,7 +354,7 @@ func TestListOfferingSectionsErrorsAndRetry(t *testing.T) {
 				attempts++
 				return nil, &pgconn.PgError{Code: "40001", Message: "could not serialize access"}
 			},
-		})
+		}, &fakeDBTX{})
 		r := newSchedulingTestRouter(NewSchedulingHandler(service.NewSchedulingService(schedDAO)))
 
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/offerings/10/sections", nil)
@@ -376,7 +382,7 @@ func TestSchedulingServiceValidatesOfferingID(t *testing.T) {
 			called = true
 			return nil, nil
 		},
-	})
+	}, &fakeDBTX{})
 	svc := service.NewSchedulingService(schedDAO)
 
 	_, err := svc.ListClassOptions(context.Background(), digest, 0)
@@ -386,4 +392,155 @@ func TestSchedulingServiceValidatesOfferingID(t *testing.T) {
 	if called {
 		t.Fatal("repo must not be called when offeringID <= 0")
 	}
+}
+
+func TestListSemesters(t *testing.T) {
+	token, _ := makeBearerToken(33)
+
+	t.Run("maps active period, periods json, nullable fields, and retries 40001", func(t *testing.T) {
+		var attempts int
+		opensAt := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+		closesAt := time.Date(2027, 1, 17, 0, 0, 0, 0, time.UTC)
+		effLimit := int16(21)
+		activePeriodID := int64(10)
+		activePhase := "official"
+		year := int16(2025)
+		termNo := int16(1)
+		termType := "regular"
+		weeks := int16(15)
+		periodsJSON := []byte(`[{"period_id":10,"phase":"official","opens_at":"2026-12-17T00:00:00Z","closes_at":"2027-01-17T00:00:00Z","can_register":true,"can_switch":true,"can_cancel":true}]`)
+
+		db := &fakeDBTX{
+			queryFn: func(context.Context, string, ...any) (pgx.Rows, error) {
+				attempts++
+				if attempts == 1 {
+					return nil, &pgconn.PgError{Code: "40001", Message: "serialization"}
+				}
+				return &fakeRows{rows: [][]any{{
+					int64(1), "DEV-251", int16(21), (*int16)(nil), &year, &termNo, &termType,
+					pgtype.Date{Time: time.Date(2025, 9, 1, 0, 0, 0, 0, time.UTC), Valid: true},
+					&weeks, &effLimit, &activePeriodID, &activePhase,
+					pgtype.Timestamptz{Time: opensAt, Valid: true},
+					pgtype.Timestamptz{Time: closesAt, Valid: true},
+					true, true, true, periodsJSON,
+				}}}, nil
+			},
+		}
+		schedDAO := dao.NewSchedulingDAO(&fakeQuerier{}, db)
+		r := newSchedulingTestRouter(NewSchedulingHandler(service.NewSchedulingService(schedDAO)))
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/semesters", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK || attempts != 2 {
+			t.Fatalf("status=%d attempts=%d body=%s", rec.Code, attempts, rec.Body.String())
+		}
+		var resp semestersResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if len(resp.Items) != 1 || resp.Items[0].ActivePeriod == nil || resp.Items[0].ActivePeriod.Phase != "official" ||
+			resp.Items[0].Week1Monday == nil || *resp.Items[0].Week1Monday != "2025-09-01" || len(resp.Items[0].Periods) != 1 {
+			t.Fatalf("unexpected semesters response: %+v", resp)
+		}
+	})
+
+	t.Run("empty returns items array and 42501 returns 403", func(t *testing.T) {
+		dbEmpty := &fakeDBTX{
+			queryFn: func(context.Context, string, ...any) (pgx.Rows, error) {
+				return &fakeRows{}, nil
+			},
+		}
+		r := newSchedulingTestRouter(NewSchedulingHandler(service.NewSchedulingService(dao.NewSchedulingDAO(&fakeQuerier{}, dbEmpty))))
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/semesters", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || rec.Body.String() != `{"items":[]}` {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+
+		db403 := &fakeDBTX{
+			queryFn: func(context.Context, string, ...any) (pgx.Rows, error) {
+				return nil, &pgconn.PgError{Code: "42501", Message: "forbidden"}
+			},
+		}
+		r403 := newSchedulingTestRouter(NewSchedulingHandler(service.NewSchedulingService(dao.NewSchedulingDAO(&fakeQuerier{}, db403))))
+		rec403 := httptest.NewRecorder()
+		r403.ServeHTTP(rec403, req)
+		if rec403.Code != http.StatusForbidden {
+			t.Fatalf("status=%d, want 403", rec403.Code)
+		}
+	})
+}
+
+func TestListSemesterOfferings(t *testing.T) {
+	token, _ := makeBearerToken(35)
+
+	t.Run("validates semester id, page, page_size, and q length", func(t *testing.T) {
+		r := newSchedulingTestRouter(NewSchedulingHandler(service.NewSchedulingService(dao.NewSchedulingDAO(&fakeQuerier{}, &fakeDBTX{}))))
+		longQ := strings.Repeat("a", 101)
+		for _, target := range []string{
+			"/api/v1/semesters/0/offerings",
+			"/api/v1/semesters/1/offerings?page=0",
+			"/api/v1/semesters/1/offerings?page=abc",
+			"/api/v1/semesters/1/offerings?page_size=0",
+			"/api/v1/semesters/1/offerings?page_size=101",
+			"/api/v1/semesters/1/offerings?q=" + longQ,
+		} {
+			req := httptest.NewRequest(http.MethodGet, target, nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("target=%s status=%d, want 400 (body=%s)", target, rec.Code, rec.Body.String())
+			}
+		}
+	})
+
+	t.Run("empty page past end preserves total, maps P0002 to 404, retries 40001", func(t *testing.T) {
+		var attempts int
+		db := &fakeDBTX{
+			queryFn: func(_ context.Context, _ string, args ...any) (pgx.Rows, error) {
+				attempts++
+				if attempts == 1 {
+					return nil, &pgconn.PgError{Code: "40001", Message: "serialization"}
+				}
+				// Empty page row from CTE where offering_id is NULL and total_count = 3
+				return &fakeRows{rows: [][]any{{
+					(*int64)(nil), (*int64)(nil), (*int64)(nil), (*string)(nil), (*string)(nil),
+					(*int16)(nil), (*bool)(nil), (*int32)(nil), (*int32)(nil), int64(3),
+				}}}, nil
+			},
+		}
+		r := newSchedulingTestRouter(NewSchedulingHandler(service.NewSchedulingService(dao.NewSchedulingDAO(&fakeQuerier{}, db))))
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/semesters/1/offerings?page=5&page_size=20&q=cs", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || attempts != 2 {
+			t.Fatalf("status=%d attempts=%d body=%s", rec.Code, attempts, rec.Body.String())
+		}
+		var resp offeringsResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if len(resp.Items) != 0 || resp.Total != 3 || resp.Page != 5 || resp.PageSize != 20 {
+			t.Fatalf("unexpected offerings empty-page response: %+v", resp)
+		}
+
+		db404 := &fakeDBTX{
+			queryFn: func(context.Context, string, ...any) (pgx.Rows, error) {
+				return nil, &pgconn.PgError{Code: "P0002", Message: "missing semester"}
+			},
+		}
+		r404 := newSchedulingTestRouter(NewSchedulingHandler(service.NewSchedulingService(dao.NewSchedulingDAO(&fakeQuerier{}, db404))))
+		rec404 := httptest.NewRecorder()
+		r404.ServeHTTP(rec404, req)
+		if rec404.Code != http.StatusNotFound {
+			t.Fatalf("status=%d, want 404", rec404.Code)
+		}
+	})
 }

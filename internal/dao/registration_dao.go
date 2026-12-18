@@ -16,8 +16,9 @@ import (
 const (
 	retryMaxAttempts = 3
 
-	requestSectionSQL = `SELECT turn_no, accepted, result_code, detail, enrollment_id, policy_code FROM api.request_section($1, $2, $3, $4)`
-	myEnrollmentsSQL  = `SELECT enrollment_id, offering_id, section_id, lab_id, credits, status FROM api.my_enrollments($1, $2)`
+	requestSectionSQL      = `SELECT turn_no, accepted, result_code, detail, enrollment_id, policy_code FROM api.request_section($1, $2, $3, $4)`
+	myEnrollmentsSQL       = `SELECT enrollment_id, offering_id, section_id, lab_id, credits, status FROM api.my_enrollments($1, $2)`
+	myEnrollmentDetailsSQL = `SELECT enrollment_id, offering_id, course_id, course_code, course_name, section_id, section_code, lab_id, lab_code, credits, status FROM api.my_enrollment_details($1, $2)`
 )
 
 // RegistrationDAO executes registration and registrar workflows against PostgreSQL api.* functions.
@@ -127,6 +128,63 @@ func (d *RegistrationDAO) queryMyEnrollments(ctx context.Context, digest middlew
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	return items, nil
+}
+
+// ListMyEnrollmentDetails queries api.my_enrollment_details for semesterID, retrying 40001 up to 3 attempts.
+func (d *RegistrationDAO) ListMyEnrollmentDetails(ctx context.Context, digest middleware.SessionDigest, semesterID entity.SemesterID) ([]entity.EnrollmentDetail, error) {
+	var items []entity.EnrollmentDetail
+	err := httpx.RetryOnSerializationConflict(ctx, retryMaxAttempts, func() error {
+		rows, err := d.db.Query(ctx, myEnrollmentDetailsSQL, digest.Bytes(), int64(semesterID))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		details := make([]entity.EnrollmentDetail, 0)
+		for rows.Next() {
+			var (
+				enrollmentID int64
+				offeringID   int64
+				courseID     int64
+				courseCode   string
+				courseName   string
+				sectionID    int64
+				sectionCode  string
+				labID        *int64
+				labCode      *string
+				credits      int16
+				status       string
+			)
+			if err := rows.Scan(
+				&enrollmentID, &offeringID, &courseID, &courseCode, &courseName,
+				&sectionID, &sectionCode, &labID, &labCode, &credits, &status,
+			); err != nil {
+				return err
+			}
+			details = append(details, entity.EnrollmentDetail{
+				EnrollmentID: entity.EnrollmentID(enrollmentID),
+				OfferingID:   entity.OfferingID(offeringID),
+				CourseID:     entity.CourseID(courseID),
+				CourseCode:   courseCode,
+				CourseName:   courseName,
+				SectionID:    entity.SectionID(sectionID),
+				SectionCode:  sectionCode,
+				LabID:        convertPtr[int64, entity.LabID](labID),
+				LabCode:      copyPtr(labCode),
+				Credits:      credits,
+				Status:       status,
+			})
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		items = details
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list my enrollment details: %w", err)
 	}
 	return items, nil
 }

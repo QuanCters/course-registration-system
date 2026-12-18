@@ -68,10 +68,22 @@ func (s stubIAMStore) LinkStudent(context.Context, middleware.SessionDigest, ent
 	return nil
 }
 
+func (s stubIAMStore) Me(context.Context, middleware.SessionDigest) (entity.ActorProfile, error) {
+	return entity.ActorProfile{}, nil
+}
+
 type stubSchedulingStore struct{}
 
 func (stubSchedulingStore) ListClassOptions(context.Context, middleware.SessionDigest, entity.OfferingID) ([]entity.ClassOption, error) {
 	return nil, nil
+}
+
+func (stubSchedulingStore) ListSemesters(context.Context, middleware.SessionDigest) ([]entity.SemesterSummary, error) {
+	return nil, nil
+}
+
+func (stubSchedulingStore) ListSemesterOfferings(context.Context, middleware.SessionDigest, entity.OfferingSearchInput) (entity.OfferingPage, error) {
+	return entity.OfferingPage{}, nil
 }
 
 type stubRegistrationStore struct{}
@@ -85,6 +97,10 @@ func (stubRegistrationStore) CancelEnrollment(context.Context, middleware.Sessio
 }
 
 func (stubRegistrationStore) ListMyEnrollments(context.Context, middleware.SessionDigest, entity.SemesterID) ([]entity.Enrollment, error) {
+	return nil, nil
+}
+
+func (stubRegistrationStore) ListMyEnrollmentDetails(context.Context, middleware.SessionDigest, entity.SemesterID) ([]entity.EnrollmentDetail, error) {
 	return nil, nil
 }
 
@@ -243,6 +259,9 @@ func TestRouterAPIV1RoutesAndAuth(t *testing.T) {
 		path   string
 	}{
 		{"logout", http.MethodPost, "/api/v1/logout"},
+		{"me", http.MethodGet, "/api/v1/me"},
+		{"semesters", http.MethodGet, "/api/v1/semesters"},
+		{"semester offerings", http.MethodGet, "/api/v1/semesters/1/offerings"},
 		{"admin create user", http.MethodPost, "/api/v1/admin/users"},
 		{"admin link student", http.MethodPut, "/api/v1/admin/users/1/student"},
 		{"admin unlink student", http.MethodDelete, "/api/v1/admin/users/1/student"},
@@ -251,6 +270,7 @@ func TestRouterAPIV1RoutesAndAuth(t *testing.T) {
 		{"request section", http.MethodPost, "/api/v1/registrations"},
 		{"cancel enrollment", http.MethodPost, "/api/v1/registrations/cancel"},
 		{"list my enrollments", http.MethodGet, "/api/v1/enrollments?semester_id=1"},
+		{"list my enrollment details", http.MethodGet, "/api/v1/enrollments/details?semester_id=1"},
 		{"underfilled sections", http.MethodGet, "/api/v1/registrar/underfilled-sections?semester_id=1"},
 		{"corequisite reviews", http.MethodGet, "/api/v1/registrar/corequisite-reviews?semester_id=1"},
 		{"cancel underfilled section", http.MethodPost, "/api/v1/registrar/cancel-section"},

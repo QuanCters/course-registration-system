@@ -65,10 +65,30 @@ func (r *fakeRows) Scan(dest ...any) error {
 			*d = row[i].(int64)
 		case **int64:
 			*d = row[i].(*int64)
+		case *int32:
+			*d = row[i].(int32)
+		case **int32:
+			*d = row[i].(*int32)
 		case *int16:
 			*d = row[i].(int16)
+		case **int16:
+			*d = row[i].(*int16)
+		case *bool:
+			*d = row[i].(bool)
+		case **bool:
+			*d = row[i].(*bool)
 		case *string:
 			*d = row[i].(string)
+		case **string:
+			*d = row[i].(*string)
+		case *[]string:
+			*d = row[i].([]string)
+		case *[]byte:
+			*d = row[i].([]byte)
+		case *pgtype.Date:
+			*d = row[i].(pgtype.Date)
+		case *pgtype.Timestamptz:
+			*d = row[i].(pgtype.Timestamptz)
 		default:
 			return errors.New("unsupported scan destination in fakeRows.Scan")
 		}

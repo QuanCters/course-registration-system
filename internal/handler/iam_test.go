@@ -32,6 +32,7 @@ func newIAMTestRouter(h *IAMHandler) *gin.Engine {
 	authed := v1.Group("")
 	authed.Use(middleware.BearerAuth())
 	authed.POST("/logout", h.Logout)
+	authed.GET("/me", h.Me)
 	return r
 }
 
@@ -448,6 +449,120 @@ func TestLoginDAOEdgeCases(t *testing.T) {
 
 		if rec.Code != http.StatusUnauthorized {
 			t.Fatalf("status = %d, want %d", rec.Code, http.StatusUnauthorized)
+		}
+	})
+}
+
+func TestMe(t *testing.T) {
+	token, expectedDigest := makeBearerToken(31)
+
+	t.Run("linked student succeeds and retries 40001", func(t *testing.T) {
+		var attempts int
+		stuID := int64(7)
+		stuCode := "SV001"
+		fullName := "Nguyễn Minh An"
+		majorCode := "KTPM"
+		majorName := "Kỹ thuật phần mềm"
+
+		appDB := &fakeDBTX{
+			queryRowFn: func(_ context.Context, _ string, args ...any) pgx.Row {
+				attempts++
+				if len(args) != 1 || !bytes.Equal(args[0].([]byte), expectedDigest.Bytes()) {
+					t.Fatalf("unexpected api.me args: %#v", args)
+				}
+				if attempts == 1 {
+					return fakeRow{scanFn: func(...any) error {
+						return &pgconn.PgError{Code: "40001", Message: "serialization"}
+					}}
+				}
+				return fakeRow{scanFn: func(dest ...any) error {
+					*dest[0].(*int64) = 2
+					*dest[1].(*string) = "sv01"
+					*dest[2].(**int64) = &stuID
+					*dest[3].(**string) = &stuCode
+					*dest[4].(**string) = &fullName
+					*dest[5].(**string) = &majorCode
+					*dest[6].(**string) = &majorName
+					*dest[7].(*[]string) = []string{"student"}
+					*dest[8].(*[]string) = []string{"catalog.read", "enrollment.read"}
+					return nil
+				}}
+			},
+		}
+		iamDAO := dao.NewIAMDAO(dao.IAMDeps{AuthDB: &fakeDBTX{}, AuthQuerier: &fakeQuerier{}, AppQuerier: &fakeQuerier{}, AppDB: appDB})
+		r := newIAMTestRouter(NewIAMHandler(service.NewIAMService(iamDAO, 4)))
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK || attempts != 2 {
+			t.Fatalf("status=%d attempts=%d body=%s", rec.Code, attempts, rec.Body.String())
+		}
+		var resp meResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.UserID != 2 || resp.Username != "sv01" || resp.StudentID == nil || *resp.StudentID != 7 ||
+			resp.StudentCode == nil || *resp.StudentCode != "SV001" || len(resp.Roles) != 1 || len(resp.Permissions) != 2 {
+			t.Fatalf("unexpected me response: %+v", resp)
+		}
+	})
+
+	t.Run("unlinked staff returns null student fields and empty slices", func(t *testing.T) {
+		appDB := &fakeDBTX{
+			queryRowFn: func(context.Context, string, ...any) pgx.Row {
+				return fakeRow{scanFn: func(dest ...any) error {
+					*dest[0].(*int64) = 1
+					*dest[1].(*string) = "admin"
+					*dest[2].(**int64) = nil
+					*dest[3].(**string) = nil
+					*dest[4].(**string) = nil
+					*dest[5].(**string) = nil
+					*dest[6].(**string) = nil
+					*dest[7].(*[]string) = nil
+					*dest[8].(*[]string) = nil
+					return nil
+				}}
+			},
+		}
+		iamDAO := dao.NewIAMDAO(dao.IAMDeps{AuthDB: &fakeDBTX{}, AuthQuerier: &fakeQuerier{}, AppQuerier: &fakeQuerier{}, AppDB: appDB})
+		r := newIAMTestRouter(NewIAMHandler(service.NewIAMService(iamDAO, 4)))
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), `"roles":[]`) || !strings.Contains(rec.Body.String(), `"permissions":[]`) {
+			t.Fatalf("expected non-null empty arrays, got %s", rec.Body.String())
+		}
+	})
+
+	t.Run("28000 maps to 401 without retry", func(t *testing.T) {
+		var attempts int
+		appDB := &fakeDBTX{
+			queryRowFn: func(context.Context, string, ...any) pgx.Row {
+				attempts++
+				return fakeRow{scanFn: func(...any) error {
+					return &pgconn.PgError{Code: "28000", Message: "invalid session"}
+				}}
+			},
+		}
+		iamDAO := dao.NewIAMDAO(dao.IAMDeps{AuthDB: &fakeDBTX{}, AuthQuerier: &fakeQuerier{}, AppQuerier: &fakeQuerier{}, AppDB: appDB})
+		r := newIAMTestRouter(NewIAMHandler(service.NewIAMService(iamDAO, 4)))
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusUnauthorized || attempts != 1 {
+			t.Fatalf("status=%d attempts=%d", rec.Code, attempts)
 		}
 	})
 }

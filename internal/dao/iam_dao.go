@@ -15,16 +15,24 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-const loginMaterialQuery = `
+const (
+	loginMaterialQuery = `
 SELECT user_id, password_hash, auth_version
 FROM api.login_material($1::text)
 `
+	meQuery = `
+SELECT user_id, username, student_id, student_code, full_name, major_code, major_name, roles, permissions
+FROM api.me($1::bytea)
+`
+	iamReadMaxAttempts = 3
+)
 
 // IAMDeps groups the role-separated database interfaces required by IAMDAO.
 type IAMDeps struct {
 	AuthDB      database.DBTX
 	AuthQuerier database.Querier
 	AppQuerier  database.Querier
+	AppDB       database.DBTX
 }
 
 // IAMDAO executes IAM persistence operations against PostgreSQL api.* functions.
@@ -32,6 +40,7 @@ type IAMDAO struct {
 	authDB      database.DBTX
 	authQuerier database.Querier
 	appQuerier  database.Querier
+	appDB       database.DBTX
 }
 
 // NewIAMDAO constructs an IAMDAO with separate auth and app database privileges.
@@ -40,6 +49,7 @@ func NewIAMDAO(deps IAMDeps) *IAMDAO {
 		authDB:      deps.AuthDB,
 		authQuerier: deps.AuthQuerier,
 		appQuerier:  deps.AppQuerier,
+		appDB:       deps.AppDB,
 	}
 }
 
@@ -104,6 +114,63 @@ func (d *IAMDAO) SetRole(ctx context.Context, digest middleware.SessionDigest, u
 		return fmt.Errorf("set role: %w", err)
 	}
 	return nil
+}
+
+// Me fetches the authenticated actor profile, linked student info, and roles/permissions via api.me,
+// retrying serialization conflicts up to 3 attempts.
+func (d *IAMDAO) Me(ctx context.Context, digest middleware.SessionDigest) (entity.ActorProfile, error) {
+	var profile entity.ActorProfile
+	err := httpx.RetryOnSerializationConflict(ctx, iamReadMaxAttempts, func() error {
+		var (
+			userID      int64
+			username    string
+			studentID   *int64
+			studentCode *string
+			fullName    *string
+			majorCode   *string
+			majorName   *string
+			roles       []string
+			permissions []string
+		)
+		err := d.appDB.QueryRow(ctx, meQuery, digest.Bytes()).Scan(
+			&userID,
+			&username,
+			&studentID,
+			&studentCode,
+			&fullName,
+			&majorCode,
+			&majorName,
+			&roles,
+			&permissions,
+		)
+		if err != nil {
+			return err
+		}
+
+		roleCodes := make([]entity.RoleCode, 0, len(roles))
+		for _, r := range roles {
+			roleCodes = append(roleCodes, entity.RoleCode(r))
+		}
+		perms := make([]string, 0, len(permissions))
+		perms = append(perms, permissions...)
+
+		profile = entity.ActorProfile{
+			UserID:      entity.UserID(userID),
+			Username:    username,
+			StudentID:   convertPtr[int64, entity.StudentID](studentID),
+			StudentCode: copyPtr(studentCode),
+			FullName:    copyPtr(fullName),
+			MajorCode:   copyPtr(majorCode),
+			MajorName:   copyPtr(majorName),
+			Roles:       roleCodes,
+			Permissions: perms,
+		}
+		return nil
+	})
+	if err != nil {
+		return entity.ActorProfile{}, fmt.Errorf("me: %w", err)
+	}
+	return profile, nil
 }
 
 // CreateUser persists a new user with an Argon2id hash via api.create_user without auto-retry.

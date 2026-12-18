@@ -41,6 +41,21 @@ type Enrollment struct {
 	Status       string
 }
 
+// EnrollmentDetail represents an enrollment row enriched with course, section, and lab codes/names.
+type EnrollmentDetail struct {
+	EnrollmentID EnrollmentID
+	OfferingID   OfferingID
+	CourseID     CourseID
+	CourseCode   string
+	CourseName   string
+	SectionID    SectionID
+	SectionCode  string
+	LabID        *LabID
+	LabCode      *string
+	Credits      int16
+	Status       string
+}
+
 // UnderfilledSection represents an underfilled section candidate for registrar review.
 type UnderfilledSection struct {
 	SectionID      SectionID

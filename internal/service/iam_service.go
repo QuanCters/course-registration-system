@@ -54,6 +54,7 @@ type IAMStore interface {
 	LoginMaterial(ctx context.Context, username string) (entity.LoginMaterial, error)
 	OpenSession(ctx context.Context, userID entity.UserID, authVersion entity.AuthVersion, tokenDigest []byte) (time.Time, error)
 	Logout(ctx context.Context, digest middleware.SessionDigest) error
+	Me(ctx context.Context, digest middleware.SessionDigest) (entity.ActorProfile, error)
 }
 
 // IAMService implements IAM authentication and session lifecycle workflows.
@@ -127,4 +128,9 @@ func (s *IAMService) Login(ctx context.Context, username, password string) (enti
 // Logout revokes the caller's active session.
 func (s *IAMService) Logout(ctx context.Context, digest middleware.SessionDigest) error {
 	return s.repo.Logout(ctx, digest)
+}
+
+// Me returns the authenticated actor's profile, student info, roles, and permissions.
+func (s *IAMService) Me(ctx context.Context, digest middleware.SessionDigest) (entity.ActorProfile, error) {
+	return s.repo.Me(ctx, digest)
 }

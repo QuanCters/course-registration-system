@@ -29,6 +29,7 @@ func newRegistrationTestRouter(h *RegistrationHandler) *gin.Engine {
 	authed.POST("/registrations", h.RequestSection)
 	authed.POST("/registrations/cancel", h.CancelEnrollment)
 	authed.GET("/enrollments", h.ListMyEnrollments)
+	authed.GET("/enrollments/details", h.ListMyEnrollmentDetails)
 	authed.GET("/registrar/underfilled-sections", h.ListUnderfilledSections)
 	authed.GET("/registrar/corequisite-reviews", h.ListCorequisiteReviews)
 	authed.POST("/registrar/cancel-section", h.CancelUnderfilledSection)
@@ -930,4 +931,74 @@ func TestRegistrationServiceValidation(t *testing.T) {
 	if _, err := svc.CancelUnderfilled(ctx, digest, entity.CancelUnderfilledInput{SectionID: 1, Reason: "  \t "}); !errors.Is(err, httpx.ErrInvalidRequest) {
 		t.Fatalf("CancelUnderfilled blank reason: got %v, want ErrInvalidRequest", err)
 	}
+}
+
+func TestListMyEnrollmentDetails(t *testing.T) {
+	token, _ := makeBearerToken(37)
+
+	t.Run("invalid semester_id returns 400", func(t *testing.T) {
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(&fakeQuerier{}, &fakeDBTX{}))))
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/enrollments/details?semester_id=0", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status=%d, want 400", rec.Code)
+		}
+	})
+
+	t.Run("maps detailed rows with nullable lab and retries 40001", func(t *testing.T) {
+		var attempts int
+		labID := int64(20)
+		labCode := "TH1"
+		db := &fakeDBTX{
+			queryFn: func(context.Context, string, ...any) (pgx.Rows, error) {
+				attempts++
+				if attempts == 1 {
+					return nil, &pgconn.PgError{Code: "40001", Message: "serialization"}
+				}
+				return &fakeRows{rows: [][]any{
+					{int64(101), int64(1), int64(1), "CS101", "Cấu trúc dữ liệu", int64(10), "L01", &labID, &labCode, int16(4), "active"},
+					{int64(102), int64(2), int64(2), "MATH101", "Đại số tuyến tính", int64(11), "L02", (*int64)(nil), (*string)(nil), int16(3), "active"},
+				}}, nil
+			},
+		}
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(&fakeQuerier{}, db))))
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/enrollments/details?semester_id=1", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || attempts != 2 {
+			t.Fatalf("status=%d attempts=%d body=%s", rec.Code, attempts, rec.Body.String())
+		}
+		var resp myEnrollmentDetailsResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if len(resp.Items) != 2 || resp.Items[0].CourseCode != "CS101" || resp.Items[0].LabCode == nil || *resp.Items[0].LabCode != "TH1" || resp.Items[1].LabCode != nil {
+			t.Fatalf("unexpected response: %+v", resp)
+		}
+	})
+
+	t.Run("empty returns items array and 42501 returns 403", func(t *testing.T) {
+		dbEmpty := &fakeDBTX{queryFn: func(context.Context, string, ...any) (pgx.Rows, error) { return &fakeRows{}, nil }}
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(&fakeQuerier{}, dbEmpty))))
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/enrollments/details?semester_id=1", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || rec.Body.String() != `{"items":[]}` {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+
+		db403 := &fakeDBTX{queryFn: func(context.Context, string, ...any) (pgx.Rows, error) {
+			return nil, &pgconn.PgError{Code: "42501", Message: "forbidden"}
+		}}
+		r403 := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(&fakeQuerier{}, db403))))
+		rec403 := httptest.NewRecorder()
+		r403.ServeHTTP(rec403, req)
+		if rec403.Code != http.StatusForbidden {
+			t.Fatalf("status=%d, want 403", rec403.Code)
+		}
+	})
 }

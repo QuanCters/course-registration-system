@@ -43,3 +43,16 @@ type CreatedUser struct {
 	Username  string
 	StudentID *StudentID
 }
+
+// ActorProfile describes the authenticated user, linked student metadata, and effective RBAC roles/permissions.
+type ActorProfile struct {
+	UserID      UserID
+	Username    string
+	StudentID   *StudentID
+	StudentCode *string
+	FullName    *string
+	MajorCode   *string
+	MajorName   *string
+	Roles       []RoleCode
+	Permissions []string
+}

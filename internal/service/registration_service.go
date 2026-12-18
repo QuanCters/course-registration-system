@@ -15,6 +15,7 @@ type RegistrationStore interface {
 	RequestSection(ctx context.Context, digest middleware.SessionDigest, input entity.RequestSectionInput) (entity.Receipt, error)
 	CancelEnrollment(ctx context.Context, digest middleware.SessionDigest, enrollmentID entity.EnrollmentID) error
 	ListMyEnrollments(ctx context.Context, digest middleware.SessionDigest, semesterID entity.SemesterID) ([]entity.Enrollment, error)
+	ListMyEnrollmentDetails(ctx context.Context, digest middleware.SessionDigest, semesterID entity.SemesterID) ([]entity.EnrollmentDetail, error)
 	ListUnderfilledSections(ctx context.Context, digest middleware.SessionDigest, semesterID entity.SemesterID) ([]entity.UnderfilledSection, error)
 	ListCorequisiteReviews(ctx context.Context, digest middleware.SessionDigest, semesterID entity.SemesterID) ([]entity.CorequisiteReview, error)
 	CancelUnderfilled(ctx context.Context, digest middleware.SessionDigest, input entity.CancelUnderfilledInput) (int32, error)
@@ -58,6 +59,14 @@ func (s *RegistrationService) ListMyEnrollments(ctx context.Context, digest midd
 		return nil, fmt.Errorf("semester id must be positive: %w", httpx.ErrInvalidRequest)
 	}
 	return s.repo.ListMyEnrollments(ctx, digest, semesterID)
+}
+
+// ListMyEnrollmentDetails validates semesterID and returns detailed enrollments with course/section/lab labels.
+func (s *RegistrationService) ListMyEnrollmentDetails(ctx context.Context, digest middleware.SessionDigest, semesterID entity.SemesterID) ([]entity.EnrollmentDetail, error) {
+	if semesterID <= 0 {
+		return nil, fmt.Errorf("semester id must be positive: %w", httpx.ErrInvalidRequest)
+	}
+	return s.repo.ListMyEnrollmentDetails(ctx, digest, semesterID)
 }
 
 // ListUnderfilledSections validates semesterID and returns underfilled sections for registrar review.

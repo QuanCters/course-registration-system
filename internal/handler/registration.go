@@ -45,6 +45,24 @@ type myEnrollmentResponse struct {
 	Status       string `json:"status"`
 }
 
+type myEnrollmentDetailsResponse struct {
+	Items []myEnrollmentDetailResponse `json:"items"`
+}
+
+type myEnrollmentDetailResponse struct {
+	EnrollmentID int64   `json:"enrollment_id"`
+	OfferingID   int64   `json:"offering_id"`
+	CourseID     int64   `json:"course_id"`
+	CourseCode   string  `json:"course_code"`
+	CourseName   string  `json:"course_name"`
+	SectionID    int64   `json:"section_id"`
+	SectionCode  string  `json:"section_code"`
+	LabID        *int64  `json:"lab_id"`
+	LabCode      *string `json:"lab_code"`
+	Credits      int16   `json:"credits"`
+	Status       string  `json:"status"`
+}
+
 type underfilledSectionsResponse struct {
 	Items []underfilledSectionResponse `json:"items"`
 }
@@ -155,6 +173,11 @@ func (h *RegistrationHandler) ListMyEnrollments(c *gin.Context) {
 	handleSemesterList(c, h.svc.ListMyEnrollments, toMyEnrollmentsResponse)
 }
 
+// ListMyEnrollmentDetails handles GET /api/v1/enrollments/details.
+func (h *RegistrationHandler) ListMyEnrollmentDetails(c *gin.Context) {
+	handleSemesterList(c, h.svc.ListMyEnrollmentDetails, toMyEnrollmentDetailsResponse)
+}
+
 // ListUnderfilledSections handles GET /api/v1/registrar/underfilled-sections.
 func (h *RegistrationHandler) ListUnderfilledSections(c *gin.Context) {
 	handleSemesterList(c, h.svc.ListUnderfilledSections, toUnderfilledSectionsResponse)
@@ -238,6 +261,26 @@ func toMyEnrollmentsResponse(enrollments []entity.Enrollment) myEnrollmentsRespo
 		})
 	}
 	return myEnrollmentsResponse{Items: items}
+}
+
+func toMyEnrollmentDetailsResponse(enrollments []entity.EnrollmentDetail) myEnrollmentDetailsResponse {
+	items := make([]myEnrollmentDetailResponse, 0, len(enrollments))
+	for _, e := range enrollments {
+		items = append(items, myEnrollmentDetailResponse{
+			EnrollmentID: int64(e.EnrollmentID),
+			OfferingID:   int64(e.OfferingID),
+			CourseID:     int64(e.CourseID),
+			CourseCode:   e.CourseCode,
+			CourseName:   e.CourseName,
+			SectionID:    int64(e.SectionID),
+			SectionCode:  e.SectionCode,
+			LabID:        convertPtr[entity.LabID, int64](e.LabID),
+			LabCode:      copyPtr(e.LabCode),
+			Credits:      e.Credits,
+			Status:       e.Status,
+		})
+	}
+	return myEnrollmentDetailsResponse{Items: items}
 }
 
 func toUnderfilledSectionsResponse(sections []entity.UnderfilledSection) underfilledSectionsResponse {
