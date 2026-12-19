@@ -15,7 +15,7 @@ function percentile(sorted, p) {
   return sorted[Math.max(0, idx)];
 }
 
-async function runPool(count, concurrency, fn) {
+async function runPool(count, concurrency, requestsPerIter, fn) {
   const latencies = [];
   let cursor = 0;
   const startAll = performance.now();
@@ -31,10 +31,13 @@ async function runPool(count, concurrency, fn) {
   await Promise.all(Array.from({ length: Math.min(concurrency, count) }, () => worker()));
   const totalMs = performance.now() - startAll;
   const sorted = latencies.slice().sort((a, b) => a - b);
+  const iterPerSec = count / (totalMs / 1000);
   return {
     count,
+    requestsPerIter,
     totalMs,
-    rps: (count / (totalMs / 1000)).toFixed(1),
+    iterPerSec: iterPerSec.toFixed(1),
+    httpRps: (iterPerSec * requestsPerIter).toFixed(1),
     p50: percentile(sorted, 50).toFixed(2),
     p95: percentile(sorted, 95).toFixed(2),
     p99: percentile(sorted, 99).toFixed(2),
@@ -68,9 +71,12 @@ async function loginBff() {
   return setCookie.split(";")[0];
 }
 
-async function assertOk(res, label) {
+async function assertOk(res, label, consumeBody = false) {
   if (!res.ok) {
     throw new Error(`${label} failed with HTTP ${res.status}: ${await res.text()}`);
+  }
+  if (consumeBody && res.status !== 204 && res.status !== 205) {
+    await res.arrayBuffer();
   }
   return res;
 }
@@ -108,32 +114,36 @@ async function main() {
   const sections = await sectionsRes.json();
   const mathL02 = sections.items.find((s) => s.section_code === "L02") || sections.items[0];
 
-  const readGo = await runPool(READ_ITERATIONS, CONCURRENCY, async () => {
-    await assertOk(await fetch(`${GO_URL}/api/v1/semesters`, { headers: goHeaders }), "go semesters");
+  const readGo = await runPool(READ_ITERATIONS, CONCURRENCY, 3, async () => {
+    await assertOk(await fetch(`${GO_URL}/api/v1/semesters`, { headers: goHeaders }), "go semesters", true);
     await assertOk(
       await fetch(`${GO_URL}/api/v1/semesters/${semesterId}/offerings?q=CS&page=1&page_size=20`, { headers: goHeaders }),
       "go offerings",
+      true,
     );
     await assertOk(
       await fetch(`${GO_URL}/api/v1/enrollments/details?semester_id=${semesterId}`, { headers: goHeaders }),
       "go enrollment details",
+      true,
     );
   });
 
-  const readBff = await runPool(READ_ITERATIONS, CONCURRENCY, async () => {
-    await assertOk(await fetch(`${BFF_URL}/api/v1/semesters`, { headers: bffHeaders }), "bff semesters");
+  const readBff = await runPool(READ_ITERATIONS, CONCURRENCY, 3, async () => {
+    await assertOk(await fetch(`${BFF_URL}/api/v1/semesters`, { headers: bffHeaders }), "bff semesters", true);
     await assertOk(
       await fetch(`${BFF_URL}/api/v1/semesters/${semesterId}/offerings?q=CS&page=1&page_size=20`, { headers: bffHeaders }),
       "bff offerings",
+      true,
     );
     await assertOk(
       await fetch(`${BFF_URL}/api/v1/enrollments/details?semester_id=${semesterId}`, { headers: bffHeaders }),
       "bff enrollment details",
+      true,
     );
   });
 
   // Serial write roundtrip (register + cancel) with per-attempt request_id matching M1.6/00010 flow
-  const writeGo = await runPool(WRITE_ITERATIONS, 1, async () => {
+  const writeGo = await runPool(WRITE_ITERATIONS, 1, 2, async () => {
     const reg = await assertOk(
       await fetch(`${GO_URL}/api/v1/registrations`, {
         method: "POST",
@@ -150,10 +160,11 @@ async function main() {
         body: JSON.stringify({ enrollment_id: receipt.enrollment_id, request_id: crypto.randomUUID() }),
       }),
       "go cancel",
+      true,
     );
   });
 
-  const writeBff = await runPool(WRITE_ITERATIONS, 1, async () => {
+  const writeBff = await runPool(WRITE_ITERATIONS, 1, 2, async () => {
     const reg = await assertOk(
       await fetch(`${BFF_URL}/api/v1/registrations`, {
         method: "POST",
@@ -170,6 +181,7 @@ async function main() {
         body: JSON.stringify({ enrollment_id: receipt.enrollment_id, request_id: crypto.randomUUID() }),
       }),
       "bff cancel",
+      true,
     );
   });
 

@@ -6,10 +6,22 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { LocaleProvider } from "@/lib/i18n";
 import { ApiClientError, createApiClient } from "@/lib/api/client";
+import {
+  checkUnresolvedRequestsOnce,
+  getNextSemesterTransitionDelayMs,
+  resyncRegistrationState,
+} from "@/lib/query/options";
 import { EnrollmentList } from "@/features/enrollments/enrollment-list";
 import { RegistrationWorkspace } from "@/features/registration/registration-workspace";
 import { useRegistrationUIStore } from "@/stores/registration-ui-store";
-import type { EnrollmentDetailItem, MeResponse, SemestersResponse } from "@/types/api";
+import type {
+  EnrollmentDetailItem,
+  MeResponse,
+  OfferingsResponse,
+  SectionsResponse,
+  SemesterItem,
+  SemestersResponse,
+} from "@/types/api";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
@@ -344,6 +356,391 @@ describe("Property tests: ApiClient, enrollment state, and M1.5 recovery", () =>
         },
       ),
       { numRuns: 8 },
+    );
+  });
+
+  it("rejects empty/truncated/schema-invalid HTTP 200 mutation JSON as uncertain and syncs HTTP Date offset", async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.constantFrom(
+          "",
+          "{",
+          '{"turn_no":1}',
+          '{"turn_no":1,"accepted":"yes","result_code":"00000","detail":"ok","enrollment_id":1,"policy_code":"v1"}',
+          "null",
+        ),
+        fc.integer({ min: -120_000, max: 120_000 }),
+        async (badBody, serverSkewMs) => {
+          const fakeServerDate = new Date(Date.now() + serverSkewMs).toUTCString();
+          const client = createApiClient({
+            fetchImpl: vi.fn(async () =>
+              new Response(badBody, {
+                status: 200,
+                headers: { Date: fakeServerDate },
+              }),
+            ),
+          });
+
+          const beforeClientNow = Date.now();
+          let caughtMut: unknown = null;
+          try {
+            await client.requestSection({ section_id: 1 });
+          } catch (err) {
+            caughtMut = err;
+          }
+          expect(caughtMut).toBeInstanceOf(ApiClientError);
+          expect((caughtMut as ApiClientError).isUncertainNetwork).toBe(true);
+
+          const measuredServerNow = client.getServerNowMs ? client.getServerNowMs() : Date.now();
+          const driftDelta = Math.abs(measuredServerNow - (beforeClientNow + serverSkewMs));
+          expect(driftDelta).toBeLessThan(3000);
+
+          let caughtRead: unknown = null;
+          try {
+            await client.getRegistrationRequestStatus("12345678-1234-4234-8234-1234567890ab");
+          } catch (err) {
+            caughtRead = err;
+          }
+          expect(caughtRead).toBeInstanceOf(ApiClientError);
+          expect((caughtRead as ApiClientError).code).toBe("invalid_response");
+          expect((caughtRead as ApiClientError).isUncertainNetwork).toBe(false);
+
+          if (badBody === "" || badBody === "{") {
+            await expect(client.getMe()).rejects.toMatchObject({
+              code: "invalid_response",
+              isUncertainNetwork: false,
+            });
+          }
+        },
+      ),
+      { numRuns: 30 },
+    );
+  });
+
+  it("computes window transition delay accurately under past/future/clock-skew bounds without F5", () => {
+    const baseNow = Date.UTC(2026, 11, 20, 8, 0, 0);
+    fc.assert(
+      fc.property(
+        fc.integer({ min: 100, max: 120_000 }),
+        fc.constantFrom("future_open", "skew_open", "skew_close", "stale_past"),
+        (offsetMs, scenario) => {
+          const semester: SemesterItem = {
+            ...testSemesters.items[0],
+            active_period: null,
+            periods: [],
+          };
+
+          if (scenario === "future_open") {
+            semester.periods = [
+              {
+                period_id: 10,
+                phase: "official",
+                opens_at: new Date(baseNow + offsetMs).toISOString(),
+                closes_at: new Date(baseNow + offsetMs + 3_600_000).toISOString(),
+                can_register: true,
+                can_switch: true,
+                can_cancel: true,
+              },
+            ];
+            expect(getNextSemesterTransitionDelayMs([semester], baseNow)).toBe(offsetMs + 150);
+          } else if (scenario === "skew_open") {
+            const skew = (offsetMs % 4900) + 1; // strictly inside <= 5000ms skew window
+            semester.periods = [
+              {
+                period_id: 11,
+                phase: "official",
+                opens_at: new Date(baseNow - skew).toISOString(),
+                closes_at: new Date(baseNow + 3_600_000).toISOString(),
+                can_register: true,
+                can_switch: true,
+                can_cancel: true,
+              },
+            ];
+            expect(getNextSemesterTransitionDelayMs([semester], baseNow)).toBe(1000);
+          } else if (scenario === "skew_close") {
+            const skew = (offsetMs % 4900) + 1;
+            const p = {
+              period_id: 12,
+              phase: "official" as const,
+              opens_at: new Date(baseNow - 3_600_000).toISOString(),
+              closes_at: new Date(baseNow - skew).toISOString(),
+              can_register: true,
+              can_switch: true,
+              can_cancel: true,
+            };
+            semester.active_period = p;
+            semester.periods = [p];
+            expect(getNextSemesterTransitionDelayMs([semester], baseNow)).toBe(1000);
+          } else {
+            const old = offsetMs + 6000; // older than 5000ms skew grace
+            semester.periods = [
+              {
+                period_id: 13,
+                phase: "official",
+                opens_at: new Date(baseNow - old - 3_600_000).toISOString(),
+                closes_at: new Date(baseNow - old).toISOString(),
+                can_register: true,
+                can_switch: true,
+                can_cancel: true,
+              },
+            ];
+            expect(getNextSemesterTransitionDelayMs([semester], baseNow)).toBeNull();
+          }
+        },
+      ),
+      { numRuns: 100 },
+    );
+  });
+
+  it("preserves every request_id across manual recheck, multiple stop-waiting actions, follow-up mutations, and partial confirmations", async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.array(fc.integer({ min: 1, max: 3 }), { minLength: 2, maxLength: 4 }),
+        fc.boolean(),
+        async (offeringOffsets, interleaveSettledWrite) => {
+          useRegistrationUIStore.getState().reset();
+          const confirmed = new Set<string>();
+          const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+          const client = createApiClient({
+            fetchImpl: vi.fn(async (input: RequestInfo | URL) => {
+              const url = String(input);
+              if (url.startsWith("/api/v1/registrations/requests/")) {
+                const reqId = url.split("/").pop() ?? "";
+                if (confirmed.has(reqId)) {
+                  return new Response(
+                    JSON.stringify({
+                      request_id: reqId,
+                      found: true,
+                      operation: "register",
+                      status: "completed",
+                      http_status: 200,
+                      receipt: {
+                        turn_no: 10,
+                        accepted: true,
+                        result_code: "00000",
+                        detail: "ok",
+                        enrollment_id: 90,
+                        policy_code: "v1",
+                      },
+                    }),
+                    { status: 200 },
+                  );
+                }
+                return new Response(JSON.stringify({ request_id: reqId, found: false }), { status: 200 });
+              }
+              return new Response(JSON.stringify({ items: [] }), { status: 200 });
+            }),
+          });
+
+          const queuedIds = offeringOffsets.map(
+            (off, idx) => ({ reqId: `00000000-0000-4000-8000-${String(idx + 1).padStart(12, "0")}`, offeringId: 100 + off }),
+          );
+
+          for (const item of queuedIds) {
+            await resyncRegistrationState(qc, 1, item.offeringId, {
+              client,
+              requestId: item.reqId,
+              requireConfirmation: true,
+              pollDelaysMs: [0],
+            });
+            const midState = useRegistrationUIStore.getState();
+            expect(midState.syncRecoveryStatus).toBe("sync_failed");
+            expect(midState.lastUncertainRequestId).toBe(item.reqId);
+            expect(midState.listsRefreshedAfterPoll).toBe(true);
+
+            // Manual recheck with found=false MUST NOT mark synced and MUST preserve requestId.
+            await resyncRegistrationState(qc, 1, item.offeringId, {
+              client,
+              requestId: item.reqId,
+              requireConfirmation: true,
+              pollDelaysMs: [0],
+            });
+            expect(useRegistrationUIStore.getState().syncRecoveryStatus).toBe("sync_failed");
+            expect(useRegistrationUIStore.getState().lastUncertainRequestId).toBe(item.reqId);
+
+            useRegistrationUIStore.getState().stopWaitingForConfirmation();
+            expect(useRegistrationUIStore.getState().syncRecoveryStatus).toBe("unresolved");
+          }
+
+          expect(useRegistrationUIStore.getState().unresolvedRequests).toHaveLength(queuedIds.length);
+
+          if (interleaveSettledWrite) {
+            useRegistrationUIStore.getState().markMutationSettled();
+            expect(useRegistrationUIStore.getState().syncRecoveryStatus).toBe("unresolved");
+            expect(useRegistrationUIStore.getState().unresolvedRequests).toHaveLength(queuedIds.length);
+          }
+
+          // Confirm all except last one -> banner MUST stay "unresolved", NEVER "synced".
+          for (let i = 0; i < queuedIds.length - 1; i++) {
+            confirmed.add(queuedIds[i].reqId);
+          }
+          const partialOk = await resyncRegistrationState(qc, 1, null, {
+            client,
+            pollDelaysMs: [0],
+            fromUnresolvedBanner: true,
+          });
+          expect(partialOk).toBe(false);
+          expect(useRegistrationUIStore.getState().syncRecoveryStatus).toBe("unresolved");
+          expect(useRegistrationUIStore.getState().unresolvedRequests.map((x) => x.requestId)).toEqual([
+            queuedIds[queuedIds.length - 1].reqId,
+          ]);
+
+          // Confirm the final pending item via checkUnresolvedRequestsOnce -> now clears & becomes synced.
+          confirmed.add(queuedIds[queuedIds.length - 1].reqId);
+          const finalOk = await checkUnresolvedRequestsOnce(qc, 1, null, client);
+          expect(finalOk).toBe(true);
+          expect(useRegistrationUIStore.getState().unresolvedRequests).toEqual([]);
+          expect(useRegistrationUIStore.getState().syncRecoveryStatus).toBe("synced");
+        },
+      ),
+      { numRuns: 20 },
+    );
+  });
+
+  it("cancelling enrollment invalidates that row's offering sections regardless of currently viewed offering", async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.constantFrom(100, 101), fc.constantFrom(100, 101), async (viewedOffering, cancelledOffering) => {
+        cleanup();
+        useRegistrationUIStore.getState().reset();
+        const invalidatedSections = new Set<number>();
+        let cancelPostBody: Record<string, unknown> | null = null;
+
+        const twoOfferings: OfferingsResponse = {
+          items: [
+            {
+              offering_id: 100,
+              semester_id: 1,
+              course_id: 11,
+              course_code: "CS101",
+              course_name: "CS Intro",
+              credits: 4,
+              is_common: true,
+              section_count: 1,
+              available_seats: 2,
+            },
+            {
+              offering_id: 101,
+              semester_id: 1,
+              course_id: 12,
+              course_code: "MATH101",
+              course_name: "Linear Algebra",
+              credits: 3,
+              is_common: true,
+              section_count: 1,
+              available_seats: 3,
+            },
+          ],
+          page: 1,
+          page_size: 20,
+          total: 2,
+        };
+        const makeSecs = (offeringId: number): SectionsResponse => ({
+          items: [
+            {
+              offering_id: offeringId,
+              section_id: 200 + offeringId,
+              section_code: "L01",
+              lab_id: null,
+              lab_code: null,
+              section_capacity: 5,
+              lab_capacity: null,
+              section_enrollment: 1,
+              lab_enrollment: null,
+              section_remaining: 4,
+              lab_remaining: null,
+              available_seats: 4,
+            },
+          ],
+        });
+
+        let cancelled = false;
+        const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          const method = init?.method ?? "GET";
+          if (url === "/api/v1/me") return new Response(JSON.stringify(testMe), { status: 200 });
+          if (url === "/api/v1/semesters") return new Response(JSON.stringify(testSemesters), { status: 200 });
+          if (url.startsWith("/api/v1/semesters/1/offerings")) return new Response(JSON.stringify(twoOfferings), { status: 200 });
+          if (url === "/api/v1/offerings/100/sections") {
+            if (cancelled) invalidatedSections.add(100);
+            return new Response(JSON.stringify(makeSecs(100)), { status: 200 });
+          }
+          if (url === "/api/v1/offerings/101/sections") {
+            if (cancelled) invalidatedSections.add(101);
+            return new Response(JSON.stringify(makeSecs(101)), { status: 200 });
+          }
+          if (url.startsWith("/api/v1/enrollments/details")) {
+            return new Response(
+              JSON.stringify({
+                items: cancelled
+                  ? []
+                  : [
+                      {
+                        enrollment_id: 777,
+                        offering_id: cancelledOffering,
+                        course_id: cancelledOffering === 100 ? 11 : 12,
+                        course_code: cancelledOffering === 100 ? "CS101" : "MATH101",
+                        course_name: cancelledOffering === 100 ? "CS Intro" : "Linear Algebra",
+                        section_id: 200 + cancelledOffering,
+                        section_code: "L01",
+                        lab_id: null,
+                        lab_code: null,
+                        credits: cancelledOffering === 100 ? 4 : 3,
+                        status: "active",
+                      },
+                    ],
+              }),
+              { status: 200 },
+            );
+          }
+          if (url === "/api/v1/registrations/cancel" && method === "POST") {
+            cancelled = true;
+            cancelPostBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+            return new Response(null, { status: 204 });
+          }
+          throw new Error(`Unexpected ${method} ${url}`);
+        });
+
+        const client = createApiClient({ fetchImpl: fetchMock });
+        const qc = new QueryClient({
+          defaultOptions: { queries: { retry: false, staleTime: 10_000 }, mutations: { retry: false } },
+        });
+        render(
+          <LocaleProvider initialLocale="vi">
+            <QueryClientProvider client={qc}>
+              <RegistrationWorkspace client={client} searchDebounceMs={0} recoveryPollDelaysMs={[0]} />
+            </QueryClientProvider>
+          </LocaleProvider>,
+        );
+
+        const cancelledCode = cancelledOffering === 100 ? /CS101/ : /MATH101/;
+        const viewedCode = viewedOffering === 100 ? /CS101/ : /MATH101/;
+
+        // Visit cancelledOffering first so its sections query exists in cache (staleTime=10s), then switch to viewedOffering.
+        await waitFor(() => expect(screen.getByRole("button", { name: cancelledCode })).toBeInTheDocument());
+        fireEvent.click(screen.getByRole("button", { name: cancelledCode }));
+        await waitFor(() => expect(screen.getByTestId(`submit-option-${200 + cancelledOffering}-none`)).toBeInTheDocument());
+        if (viewedOffering !== cancelledOffering) {
+          fireEvent.click(screen.getByRole("button", { name: viewedCode }));
+          await waitFor(() => expect(screen.getByTestId(`submit-option-${200 + viewedOffering}-none`)).toBeInTheDocument());
+        }
+
+        const cancelBtn = await screen.findByRole("button", { name: "Hủy đăng ký" });
+        fireEvent.click(cancelBtn);
+        fireEvent.click(await screen.findByRole("button", { name: "Xác nhận" }));
+
+        await waitFor(() => expect(screen.queryByRole("button", { name: "Hủy đăng ký" })).not.toBeInTheDocument());
+        expect(cancelPostBody).not.toBeNull();
+        expect(Object.keys(cancelPostBody!).sort()).toEqual(["enrollment_id", "request_id"]);
+        expect(cancelPostBody!.enrollment_id).toBe(777);
+
+        // Switching back to cancelledOffering MUST refetch despite staleTime=10s because its cache was invalidated.
+        if (viewedOffering !== cancelledOffering) {
+          fireEvent.click(screen.getByRole("button", { name: cancelledCode }));
+        }
+        await waitFor(() => expect(invalidatedSections.has(cancelledOffering)).toBe(true));
+      }),
+      { numRuns: 4 },
     );
   });
 });

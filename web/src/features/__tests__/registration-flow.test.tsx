@@ -9,6 +9,7 @@ import { getNextSemesterTransitionDelayMs } from "@/lib/query/options";
 import { queryKeys } from "@/lib/query/keys";
 import { useRegistrationUIStore } from "@/stores/registration-ui-store";
 import { LoginForm } from "@/features/auth/login-form";
+import { resyncRegistrationState } from "@/lib/query/options";
 import { RegistrationWorkspace } from "@/features/registration/registration-workspace";
 import type {
   EnrollmentDetailsResponse,
@@ -1222,5 +1223,242 @@ describe("Student login, registration flow, and M1.5 recovery", () => {
     );
     expect(screen.queryByText("Đã cập nhật danh sách đăng ký")).not.toBeInTheDocument();
     expect(screen.getByTestId("submit-option-201-302")).toBeDisabled();
+  });
+
+  it("prevents late unresolved recheck A from clearing active lock B and drops stale session responses", async () => {
+    const reqA = "00000000-0000-4000-8000-0000000000aa";
+    const reqB = "00000000-0000-4000-8000-0000000000bb";
+
+    for (const aFound of [true, false]) {
+      useRegistrationUIStore.getState().reset();
+      useRegistrationUIStore.getState().setSyncRecovery("unresolved", null, {
+        requestId: reqA,
+        semesterId: 1,
+        offeringId: 100,
+      });
+
+      let resolveA!: (res: Response) => void;
+      const promiseA = new Promise<Response>((resolve) => {
+        resolveA = resolve;
+      });
+
+      const client = createApiClient({
+        fetchImpl: vi.fn(async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url.endsWith(reqA)) return promiseA;
+          if (url.endsWith(reqB)) {
+            return new Response(JSON.stringify({ request_id: reqB, found: false }), { status: 200 });
+          }
+          return new Response(JSON.stringify({ items: [] }), { status: 200 });
+        }),
+      });
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+      // Start rechecking unresolved request A (in flight)
+      const checkAPromise = resyncRegistrationState(qc, 1, 100, {
+        client,
+        fromUnresolvedBanner: true,
+        pollDelaysMs: [0],
+      });
+
+      // Meanwhile request B times out and enters sync_failed locking the UI
+      await resyncRegistrationState(qc, 1, 100, {
+        client,
+        requestId: reqB,
+        requireConfirmation: true,
+        pollDelaysMs: [0],
+      });
+      expect(useRegistrationUIStore.getState().syncRecoveryStatus).toBe("sync_failed");
+      expect(useRegistrationUIStore.getState().lastUncertainRequestId).toBe(reqB);
+
+      // Now late response for A arrives
+      resolveA(
+        new Response(
+          JSON.stringify(
+            aFound
+              ? {
+                  request_id: reqA,
+                  found: true,
+                  operation: "register",
+                  status: "completed",
+                  http_status: 200,
+                  receipt: {
+                    turn_no: 11,
+                    accepted: true,
+                    result_code: "00000",
+                    detail: "OK",
+                    enrollment_id: 211,
+                    policy_code: "v1",
+                  },
+                }
+              : { request_id: reqA, found: false },
+          ),
+          { status: 200 },
+        ),
+      );
+      await checkAPromise;
+
+      const state = useRegistrationUIStore.getState();
+      // B MUST stay locked in sync_failed and MUST NOT be moved into unresolvedRequests!
+      expect(state.syncRecoveryStatus).toBe("sync_failed");
+      expect(state.lastUncertainRequestId).toBe(reqB);
+      expect(state.unresolvedRequests.map((x) => x.requestId)).toEqual(aFound ? [] : [reqA]);
+    }
+
+    // Session reset drops in-flight recovery response completely
+    useRegistrationUIStore.getState().reset();
+    let resolveStale!: (res: Response) => void;
+    const stalePromise = new Promise<Response>((resolve) => {
+      resolveStale = resolve;
+    });
+    const staleClient = createApiClient({
+      fetchImpl: vi.fn(async () => stalePromise),
+    });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const oldCheck = resyncRegistrationState(qc, 1, 100, {
+      client: staleClient,
+      requestId: reqA,
+      requireConfirmation: true,
+      pollDelaysMs: [0],
+    });
+    // Logout / reset happens before old response arrives
+    useRegistrationUIStore.getState().reset();
+    resolveStale(
+      new Response(
+        JSON.stringify({
+          request_id: reqA,
+          found: true,
+          operation: "register",
+          status: "completed",
+          http_status: 200,
+          receipt: {
+            turn_no: 99,
+            accepted: true,
+            result_code: "00000",
+            detail: "STALE",
+            enrollment_id: 999,
+            policy_code: "v1",
+          },
+        }),
+        { status: 200 },
+      ),
+    );
+    await expect(oldCheck).resolves.toBe(false);
+    expect(useRegistrationUIStore.getState().syncRecoveryStatus).toBe("idle");
+    expect(useRegistrationUIStore.getState().lastReceipt).toBeNull();
+  });
+
+  it("keeps confirmed unresolved request recoverable when list refresh fails and refreshes its original semesterId", async () => {
+    const reqA = "00000000-0000-4000-8000-0000000000cc";
+    useRegistrationUIStore.getState().reset();
+    useRegistrationUIStore.getState().setSelectedSemesterId(2);
+    useRegistrationUIStore.getState().setSyncRecovery("unresolved", null, {
+      requestId: reqA,
+      semesterId: 1,
+      offeringId: 100,
+    });
+
+    let statusCalls = 0;
+    const refreshedSemesters: number[] = [];
+    let failRefresh = true;
+
+    const client = createApiClient({
+      fetchImpl: vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith(reqA)) {
+          statusCalls += 1;
+          return new Response(
+            JSON.stringify({
+              request_id: reqA,
+              found: true,
+              operation: "register",
+              status: "completed",
+              http_status: 200,
+              receipt: {
+                turn_no: 55,
+                accepted: true,
+                result_code: "00000",
+                detail: "OK",
+                enrollment_id: 555,
+                policy_code: "v1",
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ items: [] }), { status: 200 });
+      }),
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qc.setQueryData(["enrollments", "details", 1], { items: [] });
+    // Spy on refetchQueries to verify semester 1 refresh and simulate transient refresh failure.
+    vi.spyOn(qc, "refetchQueries").mockImplementation(async (filters) => {
+      const key = filters?.queryKey as unknown[] | undefined;
+      if (key?.[0] === "enrollments" && key?.[1] === "details" && typeof key?.[2] === "number") {
+        refreshedSemesters.push(key[2]);
+      }
+      if (failRefresh) {
+        throw new Error("refresh network down");
+      }
+    });
+
+    // 1st recheck: UUID confirms, but list refresh fails -> MUST NOT drop reqA or report synced
+    const first = await resyncRegistrationState(qc, 2, null, {
+      client,
+      fromUnresolvedBanner: true,
+      pollDelaysMs: [0],
+    });
+    expect(first).toBe(false);
+    expect(statusCalls).toBe(1);
+    expect(refreshedSemesters).toContain(1);
+    expect(useRegistrationUIStore.getState().syncRecoveryStatus).toBe("unresolved");
+    expect(useRegistrationUIStore.getState().unresolvedRequests).toEqual([
+      { requestId: reqA, semesterId: 1, offeringId: 100, outcomeConfirmed: true },
+    ]);
+
+    // 2nd recheck: skips re-polling already-confirmed UUID, retries list refresh -> succeeds & marks synced!
+    failRefresh = false;
+    const second = await resyncRegistrationState(qc, 2, null, {
+      client,
+      fromUnresolvedBanner: true,
+      pollDelaysMs: [0],
+    });
+    expect(second).toBe(true);
+    expect(statusCalls).toBe(1);
+    expect(useRegistrationUIStore.getState().unresolvedRequests).toEqual([]);
+    expect(useRegistrationUIStore.getState().syncRecoveryStatus).toBe("synced");
+  });
+
+  it("enforces HTTP 200 and strict UUID/status contracts on client endpoints", async () => {
+    const reqId = "12345678-1234-4234-8234-1234567890ab";
+    const otherId = "87654321-1234-4234-8234-1234567890ab";
+
+    // POST /registrations receiving 204/205 must be treated as uncertain network error, never success.
+    for (const badStatus of [204, 205]) {
+      const client = createApiClient({
+        fetchImpl: vi.fn(async () => new Response(null, { status: badStatus })),
+      });
+      await expect(client.requestSection({ section_id: 1, request_id: reqId })).rejects.toMatchObject({
+        code: "network_uncertain",
+        isUncertainNetwork: true,
+      });
+    }
+
+    // GET /registrations/requests/:id rejects mismatched UUID and contradictory found=true payloads
+    const badStatusPayloads = [
+      { request_id: otherId, found: false },
+      { request_id: reqId, found: true, operation: "register", status: "completed", http_status: 200 },
+      { request_id: reqId, found: true, operation: "cancel", status: "completed", http_status: 200 },
+      { request_id: reqId, found: true, operation: "cancel", status: "rejected", http_status: 409 },
+    ];
+    for (const payload of badStatusPayloads) {
+      const client = createApiClient({
+        fetchImpl: vi.fn(async () => new Response(JSON.stringify(payload), { status: 200 })),
+      });
+      await expect(client.getRegistrationRequestStatus(reqId)).rejects.toMatchObject({
+        code: "invalid_response",
+      });
+    }
   });
 });

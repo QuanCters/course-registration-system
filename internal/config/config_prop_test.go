@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"testing/quick"
+	"time"
 )
 
 func sanitizeSecretToken(seed uint64) string {
@@ -88,6 +89,50 @@ func TestPropertyTrustedProxyCIDRsParsing(t *testing.T) {
 	}
 
 	if err := quick.Check(prop, &quick.Config{MaxCount: 100}); err != nil {
+		t.Fatalf("property failed: %v", err)
+	}
+}
+
+func TestPropertyWriteTimeoutParsingRejectsNonPositiveAndAcceptsPositive(t *testing.T) {
+	prop := func(regMsRaw, httpMsRaw uint16, invalidReg, invalidHTTP bool, invalidKind uint8) bool {
+		t.Setenv("PORT", "8080")
+		t.Setenv("GIN_MODE", "test")
+		t.Setenv("DATABASE_URL", "postgres://reg_app:safe@localhost:5432/course_registration?sslmode=disable")
+		t.Setenv("AUTH_DATABASE_URL", "postgres://reg_auth:safe@localhost:5432/course_registration?sslmode=disable")
+
+		invalidSamples := []string{"", "   ", "0s", "0", "-1ms", "-5s", "not-a-duration"}
+		badVal := invalidSamples[int(invalidKind)%len(invalidSamples)]
+
+		regDur := time.Duration(int(regMsRaw%5000)+1) * time.Millisecond
+		httpDur := time.Duration(int(httpMsRaw%5000)+1) * time.Millisecond
+
+		regRaw := regDur.String()
+		if invalidReg {
+			regRaw = badVal
+		}
+		httpRaw := httpDur.String()
+		if invalidHTTP {
+			httpRaw = badVal
+		}
+		t.Setenv("REGISTRATION_WRITE_TIMEOUT", regRaw)
+		t.Setenv("HTTP_WRITE_TIMEOUT", httpRaw)
+
+		cfg, err := Load()
+		if invalidReg || invalidHTTP {
+			if err == nil {
+				t.Logf("expected error for reg=%q http=%q", regRaw, httpRaw)
+				return false
+			}
+			return true
+		}
+		if err != nil {
+			t.Logf("unexpected Load() error for reg=%q http=%q: %v", regRaw, httpRaw, err)
+			return false
+		}
+		return cfg.RegistrationWriteTimeout == regDur && cfg.HTTPWriteTimeout == httpDur
+	}
+
+	if err := quick.Check(prop, &quick.Config{MaxCount: 150}); err != nil {
 		t.Fatalf("property failed: %v", err)
 	}
 }
