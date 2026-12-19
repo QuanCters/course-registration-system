@@ -24,17 +24,17 @@ function formatPeriodDateTime(raw: string, locale: string): string {
 function getPeriodStatus(
   period: SemesterPeriod,
   activePeriodId: number | null,
+  nowMs: number,
 ): "open" | "upcoming" | "closed" {
   if (activePeriodId !== null && period.period_id === activePeriodId) {
     return "open";
   }
-  const now = Date.now();
   const opens = Date.parse(period.opens_at);
   const closes = Date.parse(period.closes_at);
-  if (Number.isFinite(opens) && opens > now) {
+  if (Number.isFinite(opens) && opens > nowMs) {
     return "upcoming";
   }
-  if (Number.isFinite(opens) && Number.isFinite(closes) && opens <= now && now < closes) {
+  if (Number.isFinite(opens) && Number.isFinite(closes) && opens <= nowMs && nowMs < closes) {
     return "open";
   }
   return "closed";
@@ -44,15 +44,18 @@ export function RegistrationPeriodCard({
   semesters,
   activeSemester,
   activePeriod,
+  nowMs,
   onSelectSemester,
 }: {
   semesters: SemesterItem[];
   activeSemester: SemesterItem | null;
   activePeriod: SemesterPeriod | null;
+  nowMs?: number;
   onSelectSemester: (semesterId: number) => void;
 }): React.JSX.Element {
   const { locale, t } = useTranslation();
   const periods = activeSemester?.periods ?? [];
+  const effectiveNowMs = nowMs ?? Date.now();
 
   return (
     <section className="rounded-xl border border-[#e5e9f0] bg-white shadow-xs">
@@ -135,6 +138,7 @@ export function RegistrationPeriodCard({
                   const status = getPeriodStatus(
                     period,
                     activePeriod?.period_id ?? null,
+                    effectiveNowMs,
                   );
                   const tone =
                     status === "open"

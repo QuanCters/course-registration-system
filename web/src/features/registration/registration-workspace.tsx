@@ -285,6 +285,7 @@ export function RegistrationWorkspace({
           semesters={semestersQuery.data?.items ?? []}
           activeSemester={activeSemester}
           activePeriod={activePeriod}
+          nowMs={apiClient.getServerNowMs ? apiClient.getServerNowMs() : Date.now()}
           onSelectSemester={(semesterId) => setSelectedSemesterId(semesterId)}
         />
 

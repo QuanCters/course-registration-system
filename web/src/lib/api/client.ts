@@ -74,23 +74,35 @@ export interface ApiClient {
   setMutationTimeoutMs?: (ms: number) => void;
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function isReceiptShape(value: unknown): value is ReceiptResponse {
   if (!value || typeof value !== "object") {
     return false;
   }
   const obj = value as Record<string, unknown>;
-  return (
-    typeof obj.turn_no === "number" &&
-    Number.isFinite(obj.turn_no) &&
-    typeof obj.accepted === "boolean" &&
-    typeof obj.result_code === "string" &&
-    typeof obj.detail === "string" &&
-    (obj.enrollment_id === null ||
-      (typeof obj.enrollment_id === "number" && Number.isFinite(obj.enrollment_id))) &&
-    (obj.policy_code === null ||
+  if (
+    typeof obj.turn_no !== "number" ||
+    !Number.isFinite(obj.turn_no) ||
+    typeof obj.accepted !== "boolean" ||
+    typeof obj.result_code !== "string" ||
+    typeof obj.detail !== "string" ||
+    !(
+      obj.enrollment_id === null ||
+      (typeof obj.enrollment_id === "number" && Number.isFinite(obj.enrollment_id))
+    ) ||
+    !(
+      obj.policy_code === null ||
       obj.policy_code === undefined ||
-      typeof obj.policy_code === "string")
-  );
+      typeof obj.policy_code === "string"
+    )
+  ) {
+    return false;
+  }
+  if (obj.accepted) {
+    return obj.result_code === "00000" && obj.enrollment_id !== null;
+  }
+  return obj.result_code !== "00000" && obj.enrollment_id === null;
 }
 
 function isErrorShape(value: unknown): value is ErrorResponse {
@@ -101,21 +113,56 @@ function isErrorShape(value: unknown): value is ErrorResponse {
   return typeof obj.code === "string" && typeof obj.error === "string";
 }
 
-function isRequestStatusShape(value: unknown): value is RegistrationRequestStatusResponse {
+function isRequestStatusShape(value: unknown, expectedRequestId?: string): value is RegistrationRequestStatusResponse {
   if (!value || typeof value !== "object") {
     return false;
   }
   const obj = value as Record<string, unknown>;
-  if (typeof obj.request_id !== "string" || typeof obj.found !== "boolean") {
+  if (typeof obj.request_id !== "string" || !UUID_PATTERN.test(obj.request_id) || typeof obj.found !== "boolean") {
     return false;
   }
-  if (obj.receipt !== undefined && !isReceiptShape(obj.receipt)) {
+  if (expectedRequestId && obj.request_id.toLowerCase() !== expectedRequestId.toLowerCase()) {
     return false;
   }
-  if (obj.error !== undefined && !isErrorShape(obj.error)) {
+  if (!obj.found) {
+    return obj.receipt === undefined && obj.error === undefined;
+  }
+  if (obj.operation !== "register" && obj.operation !== "cancel") {
     return false;
   }
-  return true;
+  if (obj.status !== "completed" && obj.status !== "rejected") {
+    return false;
+  }
+  if (obj.operation === "register" && obj.status === "completed") {
+    return (
+      obj.http_status === 200 &&
+      isReceiptShape(obj.receipt) &&
+      obj.receipt.accepted === true &&
+      obj.error === undefined
+    );
+  }
+  if (obj.operation === "register" && obj.status === "rejected") {
+    if (obj.http_status !== 409) {
+      return false;
+    }
+    const hasReceipt = obj.receipt !== undefined;
+    const hasError = obj.error !== undefined;
+    if (hasReceipt === hasError) {
+      return false;
+    }
+    return hasReceipt
+      ? isReceiptShape(obj.receipt) && obj.receipt.accepted === false
+      : isErrorShape(obj.error);
+  }
+  if (obj.operation === "cancel" && obj.status === "completed") {
+    return obj.http_status === 204 && obj.receipt === undefined && obj.error === undefined;
+  }
+  // cancel + rejected
+  return (
+    obj.http_status === 409 &&
+    obj.receipt === undefined &&
+    isErrorShape(obj.error)
+  );
 }
 
 export function createApiClient(options: ApiClientOptions = {}): ApiClient {
@@ -144,6 +191,8 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     requestOptions?: {
       validateOk?: (value: unknown) => boolean;
       timeoutMs?: number;
+      expectedStatus?: number;
+      allowNoContent?: boolean;
     },
   ): Promise<T> {
     const controller = new AbortController();
@@ -172,11 +221,22 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
       syncServerClock(res.headers);
 
       if (res.status === 204 || res.status === 205) {
-        return undefined as T;
+        if (requestOptions?.allowNoContent && res.status === 204) {
+          return undefined as T;
+        }
+        throw new ApiClientError(
+          res.status,
+          isMutation ? "network_uncertain" : "invalid_response",
+          `Unexpected HTTP ${res.status} response`,
+          { isUncertainNetwork: isMutation },
+        );
       }
 
       rawText = await res.text();
-    } catch {
+    } catch (err) {
+      if (err instanceof ApiClientError) {
+        throw err;
+      }
       throw new ApiClientError(0, "network_uncertain", "Connection interrupted or timed out", {
         isUncertainNetwork: true,
       });
@@ -197,7 +257,12 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     }
 
     if (res.ok) {
-      if (parseFailed || (requestOptions?.validateOk && !requestOptions.validateOk(parsed))) {
+      if (
+        (requestOptions?.expectedStatus !== undefined && res.status !== requestOptions.expectedStatus) ||
+        requestOptions?.allowNoContent ||
+        parseFailed ||
+        (requestOptions?.validateOk && !requestOptions.validateOk(parsed))
+      ) {
         throw new ApiClientError(
           res.status,
           isMutation ? "network_uncertain" : "invalid_response",
@@ -248,9 +313,13 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
         body: JSON.stringify(body),
       }),
     logout: () =>
-      request<void>("/api/auth/logout", {
-        method: "POST",
-      }),
+      request<void>(
+        "/api/auth/logout",
+        {
+          method: "POST",
+        },
+        { allowNoContent: true },
+      ),
     getMe: () => request<MeResponse>("/api/v1/me"),
     getSemesters: () => request<SemestersResponse>("/api/v1/semesters"),
     getOfferings: (semesterId, params) => {
@@ -279,6 +348,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
         },
         {
           timeoutMs: mutationTimeoutMs,
+          expectedStatus: 200,
           validateOk: (val) => isReceiptShape(val) && val.accepted === true,
         },
       ),
@@ -291,13 +361,17 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
         },
         {
           timeoutMs: mutationTimeoutMs,
+          allowNoContent: true,
         },
       ),
     getRegistrationRequestStatus: (requestId) =>
       request<RegistrationRequestStatusResponse>(
         `/api/v1/registrations/requests/${encodeURIComponent(requestId)}`,
         {},
-        { validateOk: isRequestStatusShape },
+        {
+          expectedStatus: 200,
+          validateOk: (val) => isRequestStatusShape(val, requestId),
+        },
       ),
     getServerNowMs: () => Date.now() + serverClockOffsetMs,
     setMutationTimeoutMs: (ms) => {

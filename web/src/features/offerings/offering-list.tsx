@@ -120,7 +120,7 @@ export function OfferingList({
             <Button
               size="sm"
               variant="secondary"
-              disabled={page <= 1}
+              disabled={page <= 1 || isLoading}
               onClick={() => onPageChange(page - 1)}
             >
               {t("common.actions.previous")}
@@ -128,7 +128,7 @@ export function OfferingList({
             <Button
               size="sm"
               variant="secondary"
-              disabled={page >= totalPages}
+              disabled={page >= totalPages || isLoading}
               onClick={() => onPageChange(page + 1)}
             >
               {t("common.actions.next")}
