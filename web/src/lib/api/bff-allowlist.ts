@@ -3,6 +3,7 @@ export type AllowlistResult =
   | { ok: false; status: 400 | 404 | 405; code: string; error: string };
 
 const POSITIVE_INT_PATTERN = /^[1-9][0-9]{0,17}$/;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function hasUnsafeSegment(segment: string): boolean {
   if (!segment || segment === "." || segment === "..") {
@@ -106,6 +107,27 @@ export function resolveUpstreamTarget(
   if (key === "registrations/cancel") {
     if (upperMethod !== "POST") return methodNotAllowed();
     return { ok: true, upstreamPath: "/api/v1/registrations/cancel" };
+  }
+
+  if (
+    pathSegments.length === 3 &&
+    pathSegments[0] === "registrations" &&
+    pathSegments[1] === "requests"
+  ) {
+    if (upperMethod !== "GET") return methodNotAllowed();
+    const requestId = pathSegments[2];
+    if (!UUID_PATTERN.test(requestId)) {
+      return {
+        ok: false,
+        status: 400,
+        code: "invalid_request",
+        error: "Invalid request_id identifier",
+      };
+    }
+    return {
+      ok: true,
+      upstreamPath: `/api/v1/registrations/requests/${requestId.toLowerCase()}`,
+    };
   }
 
   return { ok: false, status: 404, code: "route_not_found", error: "Route not found" };

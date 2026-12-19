@@ -16,9 +16,10 @@ import (
 const (
 	retryMaxAttempts = 3
 
-	requestSectionSQL      = `SELECT turn_no, accepted, result_code, detail, enrollment_id, policy_code FROM api.request_section($1, $2, $3, $4)`
-	myEnrollmentsSQL       = `SELECT enrollment_id, offering_id, section_id, lab_id, credits, status FROM api.my_enrollments($1, $2)`
-	myEnrollmentDetailsSQL = `SELECT enrollment_id, offering_id, course_id, course_code, course_name, section_id, section_code, lab_id, lab_code, credits, status FROM api.my_enrollment_details($1, $2)`
+	requestSectionSQL            = `SELECT turn_no, accepted, result_code, detail, enrollment_id, policy_code FROM api.request_section($1, $2, $3, $4, $5)`
+	registrationRequestStatusSQL = `SELECT found, operation, status, http_status, result_code, detail, turn_no, enrollment_id, policy_code FROM api.registration_request_status($1, $2)`
+	myEnrollmentsSQL             = `SELECT enrollment_id, offering_id, section_id, lab_id, credits, status FROM api.my_enrollments($1, $2)`
+	myEnrollmentDetailsSQL       = `SELECT enrollment_id, offering_id, course_id, course_code, course_name, section_id, section_code, lab_id, lab_code, credits, status FROM api.my_enrollment_details($1, $2)`
 )
 
 // RegistrationDAO executes registration and registrar workflows against PostgreSQL api.* functions.
@@ -37,6 +38,10 @@ func NewRegistrationDAO(q database.Querier, db database.DBTX) *RegistrationDAO {
 func (d *RegistrationDAO) RequestSection(ctx context.Context, digest middleware.SessionDigest, input entity.RequestSectionInput) (entity.Receipt, error) {
 	labArg := convertPtr[entity.LabID, int64](input.LabID)
 	existingArg := convertPtr[entity.EnrollmentID, int64](input.ExistingID)
+	requestIDArg, err := parsePGUUID(input.RequestID)
+	if err != nil {
+		return entity.Receipt{}, fmt.Errorf("request section: %w", err)
+	}
 
 	var (
 		turnNo       int64
@@ -47,7 +52,7 @@ func (d *RegistrationDAO) RequestSection(ctx context.Context, digest middleware.
 		policyCode   pgtype.Text
 	)
 
-	err := d.db.QueryRow(ctx, requestSectionSQL, digest.Bytes(), int64(input.SectionID), labArg, existingArg).Scan(
+	err = d.db.QueryRow(ctx, requestSectionSQL, digest.Bytes(), int64(input.SectionID), labArg, existingArg, requestIDArg).Scan(
 		&turnNo,
 		&accepted,
 		&resultCode,
@@ -70,14 +75,81 @@ func (d *RegistrationDAO) RequestSection(ctx context.Context, digest middleware.
 }
 
 // CancelEnrollment invokes api.cancel_enrollment without automatic retry.
-func (d *RegistrationDAO) CancelEnrollment(ctx context.Context, digest middleware.SessionDigest, enrollmentID entity.EnrollmentID) error {
+func (d *RegistrationDAO) CancelEnrollment(ctx context.Context, digest middleware.SessionDigest, input entity.CancelEnrollmentInput) error {
+	requestIDArg, err := parsePGUUID(input.RequestID)
+	if err != nil {
+		return fmt.Errorf("cancel enrollment: %w", err)
+	}
 	if err := d.q.CancelEnrollment(ctx, database.CancelEnrollmentParams{
 		TokenDigest:  digest.Bytes(),
-		EnrollmentID: int64(enrollmentID),
+		EnrollmentID: int64(input.EnrollmentID),
+		RequestID:    requestIDArg,
 	}); err != nil {
 		return fmt.Errorf("cancel enrollment: %w", err)
 	}
 	return nil
+}
+
+// GetRegistrationRequestStatus looks up the persisted outcome of a student write request by request_id,
+// retrying 40001 up to 3 attempts.
+func (d *RegistrationDAO) GetRegistrationRequestStatus(ctx context.Context, digest middleware.SessionDigest, requestID string) (entity.RegistrationRequestStatus, error) {
+	requestIDArg, err := parsePGUUID(&requestID)
+	if err != nil {
+		return entity.RegistrationRequestStatus{}, fmt.Errorf("get registration request status: %w", err)
+	}
+
+	var out entity.RegistrationRequestStatus
+	err = httpx.RetryOnSerializationConflict(ctx, retryMaxAttempts, func() error {
+		var (
+			found        bool
+			operation    pgtype.Text
+			status       pgtype.Text
+			httpStatus   pgtype.Int2
+			resultCode   pgtype.Text
+			detail       pgtype.Text
+			turnNo       *int64
+			enrollmentID *int64
+			policyCode   pgtype.Text
+		)
+		err := d.db.QueryRow(ctx, registrationRequestStatusSQL, digest.Bytes(), requestIDArg).Scan(
+			&found,
+			&operation,
+			&status,
+			&httpStatus,
+			&resultCode,
+			&detail,
+			&turnNo,
+			&enrollmentID,
+			&policyCode,
+		)
+		if err != nil {
+			return err
+		}
+
+		res := entity.RegistrationRequestStatus{
+			RequestID:  requestID,
+			Found:      found,
+			Operation:  operation.String,
+			Status:     status.String,
+			HTTPStatus: httpStatus.Int16,
+		}
+		if found && operation.String == "register" && turnNo != nil {
+			res.Receipt = &entity.Receipt{
+				TurnNo:       *turnNo,
+				Accepted:     status.String == "completed",
+				ResultCode:   resultCode.String,
+				Detail:       detail.String,
+				EnrollmentID: convertPtr[int64, entity.EnrollmentID](enrollmentID),
+				PolicyCode:   policyCode.String,
+			}
+		}
+		out = res
+		return nil
+	})
+	if err != nil {
+		return entity.RegistrationRequestStatus{}, fmt.Errorf("get registration request status: %w", err)
+	}
+	return out, nil
 }
 
 // ListMyEnrollments queries api.my_enrollments for semesterID, retrying 40001 up to 3 attempts.
@@ -278,4 +350,15 @@ func (d *RegistrationDAO) CancelUnderfilled(ctx context.Context, digest middlewa
 		return 0, fmt.Errorf("cancel underfilled section: %w", err)
 	}
 	return affected, nil
+}
+
+func parsePGUUID(raw *string) (pgtype.UUID, error) {
+	if raw == nil {
+		return pgtype.UUID{}, nil
+	}
+	var out pgtype.UUID
+	if err := out.Scan(*raw); err != nil {
+		return pgtype.UUID{}, fmt.Errorf("invalid request_id uuid: %w", httpx.ErrInvalidRequest)
+	}
+	return out, nil
 }

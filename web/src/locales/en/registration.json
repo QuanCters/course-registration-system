@@ -3,6 +3,18 @@
   "majorInfo": "Major: {major}",
   "semesterLabel": "Semester",
   "noActivePeriod": "Registration window is currently closed",
+  "periods": {
+    "heading": "Registration Schedule",
+    "phaseColumn": "Phase",
+    "opensColumn": "Opens",
+    "closesColumn": "Closes",
+    "permissionsColumn": "Allowed Actions",
+    "statusColumn": "Status",
+    "statusOpen": "Open",
+    "statusUpcoming": "Upcoming",
+    "statusClosed": "Closed",
+    "unscheduled": "Not scheduled"
+  },
   "periodPhase": {
     "official": "Official phase",
     "supplementary": "Supplementary phase",
@@ -58,12 +70,14 @@
     "policyCode": "Policy: {code}"
   },
   "recovery": {
-    "syncingTitle": "Response lost — resynchronizing state",
-    "syncingBody": "The app will never automatically retry your registration request. Waiting for fresh database state.",
+    "syncingTitle": "Response lost — verifying request outcome",
+    "syncingBody": "The app will never automatically retry your write request. Checking PostgreSQL for the final transaction outcome.",
     "syncedTitle": "State synchronized from database",
     "syncedBody": "Verify your current enrollments and remaining seats below before taking your next action.",
     "failedTitle": "Unable to synchronize state",
-    "failedBody": "Connection is still interrupted. Registration controls stay locked; click Reload status once connected."
+    "failedBody": "Connection is still interrupted. Registration controls stay locked; click Reload status once connected.",
+    "failedNotRecordedTitle": "Could not confirm the outcome of the interrupted request",
+    "failedNotRecordedBody": "No persisted outcome was found for this request ID (it may have dropped before reaching the database or rolled back). Inspect the current lists below and click Reload status before trying again."
   },
   "missingStudentProfile": "This account is not linked to a student profile."
 }

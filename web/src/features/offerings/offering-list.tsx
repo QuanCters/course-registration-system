@@ -37,9 +37,11 @@ export function OfferingList({
   const { t } = useTranslation();
 
   return (
-    <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-      <div className="flex flex-col gap-3">
-        <h2 className="text-base font-semibold text-slate-900">{t("registration.offerings.heading")}</h2>
+    <section className="rounded-xl border border-[#e5e9f0] bg-white p-4 shadow-xs">
+      <div className="flex flex-col gap-3 border-b border-[#e5e9f0] pb-3">
+        <h2 className="text-base font-bold text-[#032b91]">
+          {t("registration.offerings.heading")}
+        </h2>
         <Input
           type="search"
           value={searchQuery}
@@ -49,7 +51,7 @@ export function OfferingList({
         />
       </div>
 
-      <div className="mt-4 space-y-2">
+      <div className="mt-4 space-y-2.5">
         {error ? (
           <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900">
             <p>{error}</p>
@@ -73,27 +75,31 @@ export function OfferingList({
                 onClick={() => onSelectOffering(item.offering_id)}
                 className={`w-full rounded-lg border p-3 text-left transition-colors ${
                   isSelected
-                    ? "border-blue-600 bg-blue-50/70"
-                    : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50"
+                    ? "border-[#032b91] bg-[#ecf2fb]"
+                    : "border-[#e5e9f0] bg-white hover:border-[#8db5ef] hover:bg-[#f6f8fb]"
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-sm font-semibold text-slate-900">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center rounded-md border border-[#8db5ef] bg-[#e7f0fb] px-2 py-0.5 font-mono text-xs font-bold text-[#032b91]">
                         {item.course_code}
                       </span>
                       {item.is_common && (
                         <Badge tone="info">{t("registration.offerings.commonCourse")}</Badge>
                       )}
                     </div>
-                    <p className="mt-0.5 text-sm text-slate-700">{item.course_name}</p>
+                    <p className="mt-1 text-sm font-semibold text-slate-900">{item.course_name}</p>
                   </div>
-                  <Badge tone="neutral">
+                  <span className="inline-flex shrink-0 items-center rounded-full bg-[#032b91] px-2.5 py-0.5 text-xs font-bold text-white">
                     {t("registration.offerings.credits", { credits: item.credits })}
-                  </Badge>
+                  </span>
                 </div>
-                <p className="mt-2 text-xs text-slate-500">
+                <p
+                  className={`mt-2 text-xs font-medium ${
+                    item.available_seats > 0 ? "text-emerald-700" : "text-rose-700"
+                  }`}
+                >
                   {t("registration.offerings.sectionsSummary", {
                     sections: item.section_count,
                     seats: item.available_seats,
@@ -106,7 +112,7 @@ export function OfferingList({
       </div>
 
       {totalPages > 0 && (
-        <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3">
+        <div className="mt-4 flex items-center justify-between border-t border-[#e5e9f0] pt-3">
           <span className="text-xs text-slate-500">
             {t("common.states.pageOf", { page, totalPages, total })}
           </span>

@@ -35,7 +35,7 @@ export function EnrollmentList({
   onRetry?: () => void;
   syncRecoveryStatus: SyncRecoveryStatus;
   onSelectOffering: (offeringId: number) => void;
-  onCancelEnrollment: (enrollmentId: number) => void;
+  onCancelEnrollment: (params: { enrollmentId: number; offeringId: number }) => void;
 }): React.JSX.Element {
   const { t } = useTranslation();
 
@@ -48,9 +48,9 @@ export function EnrollmentList({
   const canSwitchByPeriod = activePeriod ? activePeriod.can_switch : false;
 
   return (
-    <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-base font-semibold text-slate-900">
+    <section className="rounded-xl border border-[#e5e9f0] bg-white p-4 shadow-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e5e9f0] pb-3">
+        <h2 className="text-base font-bold text-[#032b91]">
           {t("registration.enrollments.heading")}
         </h2>
         <Badge tone="info">
@@ -88,19 +88,19 @@ export function EnrollmentList({
             return (
               <div
                 key={item.enrollment_id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 p-3"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#e5e9f0] bg-white p-3"
               >
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono text-sm font-semibold text-slate-900">
+                    <span className="inline-flex items-center rounded-md border border-[#8db5ef] bg-[#e7f0fb] px-2 py-0.5 font-mono text-xs font-bold text-[#032b91]">
                       {item.course_code}
                     </span>
-                    <span className="text-sm font-medium text-slate-800">{item.course_name}</span>
+                    <span className="text-sm font-semibold text-slate-900">{item.course_name}</span>
                     <Badge tone={item.status === "active" ? "success" : "neutral"}>
                       {t(`registration.enrollments.status.${statusKey}`)}
                     </Badge>
                   </div>
-                  <p className="mt-1 text-xs text-slate-600">
+                  <p className="mt-1.5 text-xs text-slate-600">
                     {t("registration.sections.lectureCode", { code: item.section_code })}
                     {item.lab_code
                       ? ` · ${t("registration.sections.labCode", { code: item.lab_code })}`
@@ -110,6 +110,17 @@ export function EnrollmentList({
                 </div>
 
                 <div className="flex items-center gap-2">
+                  {!isActive && (
+                    /* eslint-disable-next-line @next/next/no-img-element */
+                    <img
+                      src="/Lock.svg"
+                      alt=""
+                      aria-hidden="true"
+                      width={20}
+                      height={20}
+                      className="h-5 w-5 opacity-70"
+                    />
+                  )}
                   <Button
                     size="sm"
                     variant="secondary"
@@ -146,7 +157,12 @@ export function EnrollmentList({
                         <Button
                           size="sm"
                           variant="danger"
-                          onClick={() => onCancelEnrollment(item.enrollment_id)}
+                          onClick={() =>
+                            onCancelEnrollment({
+                              enrollmentId: item.enrollment_id,
+                              offeringId: item.offering_id,
+                            })
+                          }
                         >
                           {t("common.actions.confirm")}
                         </Button>

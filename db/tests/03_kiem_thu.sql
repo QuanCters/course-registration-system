@@ -20,18 +20,18 @@ BEGIN
             'policy.phase_permissions', 'policy.student_term_groups', 'policy.credit_limit_rules', 'policy.policy_versions',
             'registration.registration_periods', 'registration.enrollments', 'registration.section_cancellations',
             'iam.users', 'iam.roles', 'iam.permissions', 'iam.user_roles', 'iam.role_permissions', 'iam.user_sessions',
-            'audit.registration_receipts', 'audit.enrollment_history'
+            'audit.registration_receipts', 'audit.enrollment_history', 'audit.client_request_outcomes'
         ]) q(name) WHERE to_regclass(q.name) IS NULL
     ), 'Sai vị trí bảng';
-    ASSERT (SELECT count(*) = 17 AND bool_and(p.prosecdef AND
+    ASSERT (SELECT count(*) = 18 AND bool_and(p.prosecdef AND
                coalesce(p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp'],false))
         FROM pg_proc p WHERE p.pronamespace='api'::regnamespace AND p.prokind='f'),
-        'Kiểm tra 17 hàm dịch vụ và search_path';
+        'Kiểm tra 18 hàm dịch vụ và search_path';
     ASSERT NOT EXISTS (
         SELECT FROM pg_proc p CROSS JOIN LATERAL aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
         WHERE p.pronamespace='api'::regnamespace AND a.grantee=0 AND a.privilege_type='EXECUTE'
     ), 'PUBLIC có quyền gọi API';
-    RAISE NOTICE 'Đạt | 8 schema, 35 bảng, 17 hàm API và quyền thực thi';
+    RAISE NOTICE 'Đạt | 8 schema, 36 bảng, 18 hàm API và quyền thực thi';
 END $domains$;
 
 DO $test$
@@ -1173,5 +1173,65 @@ BEGIN
 
     RAISE NOTICE 'Đạt | M1 IAM provisioning, discovery APIs, LIKE escaping, seat count và enrollment details';
 END $m1_api$;
+
+DO $m1_6_recovery$
+DECLARE
+    fac bigint; maj bigint; coh bigint; stu bigint;
+    uid bigint; tok bytea := decode('0909090909090909090909090909090909090909090909090909090909090909','hex');
+    sem bigint; crs bigint; off bigint; sec bigint; sec_full bigint;
+    req1 uuid := '11111111-1111-4111-8111-111111111111';
+    req2 uuid := '22222222-2222-4222-8222-222222222222';
+    req3 uuid := '33333333-3333-4333-8333-333333333333';
+    r1 record; r2 record; st record;
+BEGIN
+    ASSERT to_regclass('registration.enrollments_student_offering_all') IS NOT NULL,
+        'Thiếu index enrollments_student_offering_all';
+
+    INSERT INTO academic.faculties(code, name) VALUES ('M16-F', 'Khoa M16') RETURNING id INTO fac;
+    INSERT INTO academic.majors(faculty_id, code, name) VALUES (fac, 'M16-M', 'Ngành M16') RETURNING id INTO maj;
+    INSERT INTO academic.cohorts(code, admission_year) VALUES ('M16-K', 2025) RETURNING id INTO coh;
+    INSERT INTO academic.students(student_code, full_name, cohort_id, major_id)
+        VALUES ('M16-SV1', 'Sinh viên M16', coh, maj) RETURNING id INTO stu;
+    INSERT INTO iam.users(username, password_hash, student_id)
+        VALUES ('m16-sv1', '$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$hash', stu) RETURNING id INTO uid;
+    INSERT INTO iam.user_roles(user_id, role_code) VALUES (uid, 'student');
+    PERFORM api.open_session(uid, 1, tok);
+
+    INSERT INTO scheduling.semesters(code, default_max_credits) VALUES ('M16-SEM', 21) RETURNING id INTO sem;
+    UPDATE registration.registration_periods
+    SET opens_at = clock_timestamp() - interval '1 hour', closes_at = clock_timestamp() + interval '1 hour'
+    WHERE semester_id = sem AND phase = 'official';
+
+    INSERT INTO catalog.courses(code, name, credits, is_common) VALUES ('M16-101', 'Môn M16', 3, true) RETURNING id INTO crs;
+    INSERT INTO scheduling.course_offerings(course_id, semester_id) VALUES (crs, sem) RETURNING id INTO off;
+    INSERT INTO scheduling.sections(offering_id, code, capacity, has_lab) VALUES (off, 'L1', 5, false) RETURNING id INTO sec;
+    INSERT INTO scheduling.sections(offering_id, code, capacity, has_lab) VALUES (off, 'L2', 1, false) RETURNING id INTO sec_full;
+    UPDATE scheduling.sections SET current_enrollment = 1 WHERE id = sec_full;
+
+    SELECT * INTO STRICT st FROM api.registration_request_status(tok, req1);
+    ASSERT NOT st.found;
+
+    -- Idempotent request_section (accepted)
+    SELECT * INTO STRICT r1 FROM api.request_section(tok, sec, NULL, NULL, req1);
+    SELECT * INTO STRICT r2 FROM api.request_section(tok, sec, NULL, NULL, req1);
+    ASSERT r1.accepted AND r2.accepted AND r1.turn_no = r2.turn_no AND r1.enrollment_id = r2.enrollment_id;
+
+    SELECT * INTO STRICT st FROM api.registration_request_status(tok, req1);
+    ASSERT st.found AND st.operation = 'register' AND st.status = 'completed' AND st.http_status = 200 AND st.turn_no = r1.turn_no AND st.enrollment_id = r1.enrollment_id;
+
+    -- Idempotent cancel_enrollment
+    PERFORM api.cancel_enrollment(tok, r1.enrollment_id, req2);
+    PERFORM api.cancel_enrollment(tok, r1.enrollment_id, req2);
+    SELECT * INTO STRICT st FROM api.registration_request_status(tok, req2);
+    ASSERT st.found AND st.operation = 'cancel' AND st.status = 'completed' AND st.http_status = 204 AND st.enrollment_id = r1.enrollment_id;
+
+    -- Rejected P1005 receipt persisted in client_request_outcomes
+    SELECT * INTO STRICT r1 FROM api.request_section(tok, sec_full, NULL, NULL, req3);
+    ASSERT NOT r1.accepted AND r1.result_code = 'P1005';
+    SELECT * INTO STRICT st FROM api.registration_request_status(tok, req3);
+    ASSERT st.found AND st.operation = 'register' AND st.status = 'rejected' AND st.http_status = 409 AND st.result_code = 'P1005' AND st.turn_no = r1.turn_no;
+
+    RAISE NOTICE 'Đạt | M1.6 request_id idempotency, lookup status và index enrollments_student_offering_all';
+END $m1_6_recovery$;
 
 ROLLBACK;

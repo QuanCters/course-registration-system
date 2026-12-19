@@ -17,12 +17,18 @@ export interface RegistrationUIState {
   lastError: UIErrorState | null;
   syncRecoveryStatus: SyncRecoveryStatus;
   syncRecoveryMessage: string | null;
+  lastUncertainRequestId: string | null;
+  lastUncertainOfferingId: number | null;
   setSelectedSemesterId: (semesterId: number | null) => void;
   setSelectedOfferingId: (offeringId: number | null) => void;
   setSelection: (sectionId: number | null, labId: number | null) => void;
   setLastReceipt: (receipt: ReceiptResponse | null) => void;
   setLastError: (error: UIErrorState | null) => void;
-  setSyncRecovery: (status: SyncRecoveryStatus, message?: string | null) => void;
+  setSyncRecovery: (
+    status: SyncRecoveryStatus,
+    message?: string | null,
+    uncertain?: { requestId?: string | null; offeringId?: number | null },
+  ) => void;
   reset: () => void;
 }
 
@@ -35,6 +41,8 @@ const initialState = {
   lastError: null,
   syncRecoveryStatus: "idle" as SyncRecoveryStatus,
   syncRecoveryMessage: null,
+  lastUncertainRequestId: null,
+  lastUncertainOfferingId: null,
 };
 
 export const useRegistrationUIStore = create<RegistrationUIState>((set) => ({
@@ -55,7 +63,22 @@ export const useRegistrationUIStore = create<RegistrationUIState>((set) => ({
   setSelection: (selectedSectionId, selectedLabId) => set({ selectedSectionId, selectedLabId }),
   setLastReceipt: (lastReceipt) => set({ lastReceipt }),
   setLastError: (lastError) => set({ lastError }),
-  setSyncRecovery: (syncRecoveryStatus, message = null) =>
-    set({ syncRecoveryStatus, syncRecoveryMessage: message }),
+  setSyncRecovery: (syncRecoveryStatus, message = null, uncertain) =>
+    set((state) => ({
+      syncRecoveryStatus,
+      syncRecoveryMessage: message,
+      lastUncertainRequestId:
+        syncRecoveryStatus === "idle" || syncRecoveryStatus === "synced"
+          ? null
+          : uncertain && "requestId" in uncertain
+            ? (uncertain.requestId ?? null)
+            : state.lastUncertainRequestId,
+      lastUncertainOfferingId:
+        syncRecoveryStatus === "idle" || syncRecoveryStatus === "synced"
+          ? null
+          : uncertain && "offeringId" in uncertain
+            ? (uncertain.offeringId ?? null)
+            : state.lastUncertainOfferingId,
+    })),
   reset: () => set({ ...initialState }),
 }));

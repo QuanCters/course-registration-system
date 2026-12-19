@@ -84,6 +84,7 @@ func NewWithError(deps Deps) (*gin.Engine, error) {
 	authed.GET("/offerings/:id/sections", deps.Scheduling.ListOfferingSections)
 	authed.POST("/registrations", deps.Registration.RequestSection)
 	authed.POST("/registrations/cancel", deps.Registration.CancelEnrollment)
+	authed.GET("/registrations/requests/:requestId", deps.Registration.GetRegistrationRequestStatus)
 	authed.GET("/enrollments", deps.Registration.ListMyEnrollments)
 	authed.GET("/enrollments/details", deps.Registration.ListMyEnrollmentDetails)
 	authed.GET("/registrar/underfilled-sections", deps.Registration.ListUnderfilledSections)

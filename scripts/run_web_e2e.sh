@@ -56,6 +56,9 @@ MIGRATION_DATABASE_URL="$E2E_OWNER_DSN" go run ./cmd/manage --allow-non-dev seed
 go build -o bin/api ./cmd/api
 pnpm --dir web build
 cp -R web/.next/static web/.next/standalone/.next/static
+if [ -d web/public ]; then
+  cp -R web/public web/.next/standalone/public
+fi
 
 PORT="$E2E_API_PORT" \
 GIN_MODE=release \

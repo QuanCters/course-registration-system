@@ -15,9 +15,11 @@ All 8 schemas revoke default `PUBLIC` privileges (`REVOKE ALL ON SCHEMA ... FROM
 | [00005_iam_and_api.sql](../db/migrations/00005_iam_and_api.sql) | `iam.users`, `roles` (`student`, `registrar`, `admin`), `permissions`, `user_roles`, `role_permissions`, `user_sessions`, `bump_auth_version`, `require_actor`; all 11 `api.*` `SECURITY DEFINER` functions; `section_cancellations.confirmed_by_user_id`; `REVOKE EXECUTE ... FROM PUBLIC` on all 38 functions |
 | [00006_api_grants.sql](../db/migrations/00006_api_grants.sql) | Verifies `reg_app` and `reg_auth` exist; grants `USAGE ON SCHEMA api` + `EXECUTE` on 2 functions to `reg_auth` and 9 functions to `reg_app` (Down only revokes, never drops roles) |
 | [00007_milestone1_iam_and_discovery.sql](../db/migrations/00007_milestone1_iam_and_discovery.sql) | Adds `catalog.read` permission (granted to `student`, `registrar`, `admin`) and 6 `api.*` functions (`create_user`, `link_user_student`, `me`, `semesters`, `offerings`, `my_enrollment_details`) granted to `reg_app` |
+| [00008_request_id_recovery.sql](../db/migrations/00008_request_id_recovery.sql) | Adds `audit.client_request_outcomes`, optional `p_request_id uuid` on `api.request_section` and `api.cancel_enrollment`, and `api.registration_request_status(bytea, uuid)` granted to `reg_app` |
+| [00009_enrollment_index_and_offerings_pagination.sql](../db/migrations/00009_enrollment_index_and_offerings_pagination.sql) | Adds non-partial `enrollments_student_offering_all` index on `registration.enrollments (student_id, offering_id)` and moves `api.offerings` seat aggregation after `LIMIT`/`OFFSET` |
 
 **Migration conventions & immutability:**
-- **Preserve previously applied migrations**: `00001`–`00007` are immutable once applied. Introduce every subsequent schema, function, view, or grant change as a new numbered migration via `make migrate-create name=<name>`.
+- **Preserve previously applied migrations**: `00001`–`00009` are immutable once applied. Introduce every subsequent schema, function, view, or grant change as a new numbered migration via `make migrate-create name=<name>`.
 - Never embed `CREATE ROLE`, passwords, `BEGIN`/`COMMIT`, or `psql` meta-commands inside `db/migrations/`.
 - Keep `SET LOCAL search_path = pg_catalog, pg_temp;` at the start of `-- +goose Up` (and `RESET search_path;` at the end), and wrap every `CREATE FUNCTION` or `DO $$ ... $$` containing `;` in `-- +goose StatementBegin` / `-- +goose StatementEnd`.
 - Every `-- +goose Down` must cleanly invert its `-- +goose Up` in reverse dependency order (`... -> 00001`), verified via `make db-test-roundtrip` on disposable `TEST_DB`.
@@ -30,7 +32,7 @@ All 8 schemas revoke default `PUBLIC` privileges (`REVOKE ALL ON SCHEMA ... FROM
 |---|---|---|
 | `reg_owner` | Owns all objects created by `goose`; `CREATE` on DB & `public` schema | `MIGRATION_DATABASE_URL` (`goose`, `TEST_OWNER_DSN`, `LOAD_OWNER_DSN`) |
 | `reg_auth` | `USAGE` on `api`; `EXECUTE` on `api.login_material`, `api.open_session` | `AUTH_DATABASE_URL` (`authStore`) |
-| `reg_app` | `USAGE` on `api`; `EXECUTE` on `logout`, `request_section`, `cancel_enrollment`, `my_enrollments`, `class_options`, `underfilled`, `review_corequisites`, `cancel_underfilled`, `set_role`, `create_user`, `link_user_student`, `me`, `semesters`, `offerings`, `my_enrollment_details` | `DATABASE_URL` (`appStore`) |
+| `reg_app` | `USAGE` on `api`; `EXECUTE` on `logout`, `request_section`, `cancel_enrollment`, `registration_request_status`, `my_enrollments`, `class_options`, `underfilled`, `review_corequisites`, `cancel_underfilled`, `set_role`, `create_user`, `link_user_student`, `me`, `semesters`, `offerings`, `my_enrollment_details` | `DATABASE_URL` (`appStore`) |
 
 Note: `registration.close_enrollment(p_enrollment, p_passed)` and `policy.below_minimum(p_semester)` are internal Phase 2 database functions without `api.*` wrappers or runtime grants in Phase 1.
 
@@ -53,15 +55,15 @@ Every HTTP endpoint executes inside a single PostgreSQL auto-committed statement
 `sqlc` (`v1.31.1`, configured in [sqlc.yaml](../sqlc.yaml)) reads schema declarations from [db/sqlc/00_api_contract.sql](../db/sqlc/00_api_contract.sql) and queries from [db/queries/](../db/queries/) to generate [internal/database/](../internal/database/).
 
 > [!CAUTION]
-> `db/sqlc/00_api_contract.sql` is a **codegen-only stub** modeling the 3 returned views and 8 `sqlc`-compatible `api.*` functions. **NEVER** execute it against a live PostgreSQL database.
+> `db/sqlc/00_api_contract.sql` is a **codegen-only stub** modeling the 3 returned views and 10 `sqlc`-compatible `api.*` functions. **NEVER** execute it against a live PostgreSQL database.
 
 - **10 `sqlc`-generated functions** (`database.Querier`): `OpenSession`, `Logout`, `CancelEnrollment`, `ClassOptions`, `UnderfilledSections`, `ReviewCorequisites`, `CancelUnderfilled`, `SetRole`, `CreateUser`, `LinkUserStudent` (plus `Ping` in [health.sql](../db/queries/health.sql)).
-- **7 `RETURNS TABLE(...)` / multi-column functions invoked directly via `database.DBTX`** (`pgx`):
+- **8 `RETURNS TABLE(...)` / multi-column functions invoked directly via `database.DBTX`** (`pgx`):
   - `api.login_material(text)` and `api.me(bytea)` in [iam_dao.go](../internal/dao/iam_dao.go)
   - `api.semesters(bytea)` and `api.offerings(bytea, bigint, text, int, int)` in [scheduling_dao.go](../internal/dao/scheduling_dao.go)
-  - `api.request_section(bytea, bigint, bigint, bigint)`, `api.my_enrollments(bytea, bigint)`, and `api.my_enrollment_details(bytea, bigint)` in [registration_dao.go](../internal/dao/registration_dao.go)
+  - `api.request_section(bytea, bigint, bigint, bigint, uuid)`, `api.registration_request_status(bytea, uuid)`, `api.my_enrollments(bytea, bigint)`, and `api.my_enrollment_details(bytea, bigint)` in [registration_dao.go](../internal/dao/registration_dao.go)
 
 **Self-contained SQL fixtures & drift protection**:
 - [db/tests/03_kiem_thu.sql](../db/tests/03_kiem_thu.sql) (`make test-sql`) runs inside `BEGIN ... ROLLBACK` on `TEST_DB` to verify schema/trigger/policy/RBAC invariants.
 - [db/fixtures/seed.sql](../db/fixtures/seed.sql) (`make db-load-seed`) populates isolated `LOAD_DB` with 50,000 students/enrollments for `make test-load`.
-- [TestAPIContractMatchesMigrations](../internal/database/contract_integration_test.go) (`//go:build integration`) inspects `pg_catalog.pg_proc` and `pg_catalog.pg_attribute` on a migrated database to verify all 17 `api.*` functions (`SECURITY DEFINER`, `search_path=pg_catalog, pg_temp`, `PUBLIC` revoked, exact arguments & return types) and all 3 view column layouts/nullability match `00_api_contract.sql` and Go expectations.
+- [TestAPIContractMatchesMigrations](../internal/database/contract_integration_test.go) (`//go:build integration`) inspects `pg_catalog.pg_proc` and `pg_catalog.pg_attribute` on a migrated database to verify all 18 `api.*` functions (`SECURITY DEFINER`, `search_path=pg_catalog, pg_temp`, `PUBLIC` revoked, exact arguments & return types) and all 3 view column layouts/nullability match `00_api_contract.sql` and Go expectations.

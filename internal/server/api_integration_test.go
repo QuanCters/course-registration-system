@@ -148,7 +148,7 @@ func TestAPIEndToEndIntegration(t *testing.T) {
 			         AND has_schema_privilege(n.oid, 'USAGE,CREATE')
 			   )
 			   AND (
-			       SELECT count(*) = 17
+			       SELECT count(*) = 18
 			          AND bool_and(has_function_privilege(p.oid, 'EXECUTE')
 			              = ((p.proname IN ('login_material', 'open_session')) = $1::boolean))
 			       FROM pg_proc p
@@ -771,9 +771,15 @@ func TestMilestone1AdminDiscoveryAndTrustedProxyIntegration(t *testing.T) {
 	// Move to adjustment phase: switch allowed (when seats available), new register rejected P1014.
 	if _, err := env.ownerPool.Exec(ctx, `
 		UPDATE registration.registration_periods
-		SET opens_at = CASE WHEN phase = 'official' THEN now() - interval '2 hours' WHEN phase = 'adjustment' THEN now() - interval '10 minutes' ELSE NULL END,
-		    closes_at = CASE WHEN phase = 'official' THEN now() - interval '1 hour' WHEN phase = 'adjustment' THEN now() + interval '1 hour' ELSE NULL END
-		WHERE semester_id = $1
+		SET opens_at = now() - interval '2 hours', closes_at = now() - interval '1 hour'
+		WHERE semester_id = $1 AND phase = 'official'
+	`, semID); err != nil {
+		t.Fatalf("close official phase: %v", err)
+	}
+	if _, err := env.ownerPool.Exec(ctx, `
+		UPDATE registration.registration_periods
+		SET opens_at = now() - interval '10 minutes', closes_at = now() + interval '1 hour'
+		WHERE semester_id = $1 AND phase = 'adjustment'
 	`, semID); err != nil {
 		t.Fatalf("switch to adjustment phase: %v", err)
 	}
@@ -810,6 +816,104 @@ func TestMilestone1AdminDiscoveryAndTrustedProxyIntegration(t *testing.T) {
 	}
 	if code := doProxyLogin("127.0.0.1:41001", "198.51.100.20"); code != http.StatusOK {
 		t.Fatalf("proxy login 2 (different XFF IP) code=%d, want 200", code)
+	}
+
+	// 5. M1.6 request_id idempotency, status lookup, cross-student isolation, and offerings pagination parity.
+	if _, err := env.ownerPool.Exec(ctx, `
+		UPDATE registration.registration_periods
+		SET opens_at = NULL, closes_at = NULL
+		WHERE semester_id = $1 AND phase = 'adjustment'
+	`, semID); err != nil {
+		t.Fatalf("clear adjustment phase: %v", err)
+	}
+	if _, err := env.ownerPool.Exec(ctx, `
+		UPDATE registration.registration_periods
+		SET opens_at = now() - interval '10 minutes', closes_at = now() + interval '1 hour'
+		WHERE semester_id = $1 AND phase = 'supplementary'
+	`, semID); err != nil {
+		t.Fatalf("open supplementary phase: %v", err)
+	}
+
+	const reqRegID = "12345678-1234-4234-8234-1234567890ab"
+	const reqCancelID = "22345678-1234-4234-8234-1234567890ab"
+	const reqRejectID = "32345678-1234-4234-8234-1234567890ab"
+
+	w = doJSONRequest(env.router, http.MethodGet, "/api/v1/registrations/requests/"+reqRegID, "", sv1Tok)
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), `"found":true`) {
+		t.Fatalf("absent request status expected found=false, got %d %s", w.Code, w.Body.String())
+	}
+
+	regPayload := fmt.Sprintf(`{"section_id":%d,"request_id":%q}`, secLTOpenID, reqRegID)
+	w = doJSONRequest(env.router, http.MethodPost, "/api/v1/registrations", regPayload, sv1Tok)
+	firstReg := decodeJSON[ruleReceipt](t, w)
+	if w.Code != http.StatusOK || !firstReg.Accepted || firstReg.EnrollmentID == nil {
+		t.Fatalf("first request_id registration failed: %d %s", w.Code, w.Body.String())
+	}
+	w = doJSONRequest(env.router, http.MethodPost, "/api/v1/registrations", regPayload, sv1Tok)
+	replayReg := decodeJSON[ruleReceipt](t, w)
+	if w.Code != http.StatusOK || replayReg.TurnNo != firstReg.TurnNo || *replayReg.EnrollmentID != *firstReg.EnrollmentID {
+		t.Fatalf("replayed request_id registration mismatch: first=%+v replay=%+v", firstReg, replayReg)
+	}
+
+	w = doJSONRequest(env.router, http.MethodGet, "/api/v1/registrations/requests/"+reqRegID, "", sv1Tok)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"found":true`) || !strings.Contains(w.Body.String(), fmt.Sprintf(`"turn_no":%d`, firstReg.TurnNo)) {
+		t.Fatalf("request status lookup mismatch: %d %s", w.Code, w.Body.String())
+	}
+
+	// Cross-student isolation: another student cannot read sv1's request_id.
+	var otherStuID int64
+	if err := env.ownerPool.QueryRow(ctx, `
+		INSERT INTO academic.students(student_code, full_name, cohort_id, major_id)
+		SELECT 'SV_OTHER', 'Sinh viên khác', k.id, m.id
+		FROM academic.cohorts k, academic.majors m
+		WHERE k.code = 'K25' AND m.code = 'M1M'
+		RETURNING id
+	`).Scan(&otherStuID); err != nil {
+		t.Fatalf("insert second student: %v", err)
+	}
+	_, otherTok := env.createUserAndLogin(ctx, t, "sv_other", &otherStuID, "student")
+	w = doJSONRequest(env.router, http.MethodGet, "/api/v1/registrations/requests/"+reqRegID, "", otherTok)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"found":false`) {
+		t.Fatalf("other student must see found=false, got %d %s", w.Code, w.Body.String())
+	}
+
+	// Cancel with request_id + lookup + rejected P1005 receipt with request_id.
+	cancelPayload := fmt.Sprintf(`{"enrollment_id":%d,"request_id":%q}`, *firstReg.EnrollmentID, reqCancelID)
+	if w := doJSONRequest(env.router, http.MethodPost, "/api/v1/registrations/cancel", cancelPayload, sv1Tok); w.Code != http.StatusNoContent {
+		t.Fatalf("cancel with request_id status=%d %s", w.Code, w.Body.String())
+	}
+	w = doJSONRequest(env.router, http.MethodGet, "/api/v1/registrations/requests/"+reqCancelID, "", sv1Tok)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"operation":"cancel"`) || !strings.Contains(w.Body.String(), `"http_status":204`) {
+		t.Fatalf("cancel request status lookup mismatch: %d %s", w.Code, w.Body.String())
+	}
+	w = doJSONRequest(env.router, http.MethodPost, "/api/v1/registrations", fmt.Sprintf(`{"section_id":%d,"request_id":%q}`, secLTFullID, reqRejectID), sv1Tok)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("expected 409 P1005, got %d %s", w.Code, w.Body.String())
+	}
+	w = doJSONRequest(env.router, http.MethodGet, "/api/v1/registrations/requests/"+reqRejectID, "", sv1Tok)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status":"rejected"`) || !strings.Contains(w.Body.String(), `"result_code":"P1005"`) {
+		t.Fatalf("rejected request status lookup mismatch: %d %s", w.Code, w.Body.String())
+	}
+
+	// Offerings pagination: page 1, page 2, and out-of-range page 99 return accurate total and valid items.
+	for _, p := range []int{1, 2, 99} {
+		w = doJSONRequest(env.router, http.MethodGet, fmt.Sprintf("/api/v1/semesters/%d/offerings?page=%d&page_size=1", semID, p), "", sv1Tok)
+		if w.Code != http.StatusOK {
+			t.Fatalf("offerings page=%d status=%d body=%s", p, w.Code, w.Body.String())
+		}
+		var pageResp struct {
+			Items []json.RawMessage `json:"items"`
+			Total int64             `json:"total"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &pageResp); err != nil {
+			t.Fatal(err)
+		}
+		if pageResp.Total != 2 {
+			t.Fatalf("offerings page=%d total=%d, want 2", p, pageResp.Total)
+		}
+		if p == 99 && len(pageResp.Items) != 0 {
+			t.Fatalf("offerings out-of-range page items=%d, want 0", len(pageResp.Items))
+		}
 	}
 
 	env.assertZeroMismatches(ctx, t)

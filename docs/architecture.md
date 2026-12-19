@@ -4,7 +4,7 @@ This document describes the current production architecture of `course-registrat
 
 ## 1. Architectural Thesis
 
-- **PostgreSQL owns domain invariants and concurrency**: all 8 schemas, 17 `api.*` entrypoints, RBAC/session validation (`iam.require_actor`), atomic seat accounting, prerequisite/credit/schedule checks, and audit receipts execute inside PostgreSQL `SECURITY DEFINER` functions.
+- **PostgreSQL owns domain invariants and concurrency**: all 8 schemas, 18 `api.*` entrypoints, RBAC/session validation (`iam.require_actor`), atomic seat accounting, prerequisite/credit/schedule checks, and audit receipts execute inside PostgreSQL `SECURITY DEFINER` functions.
 - **Go owns HTTP transport, auth hashing, and boundary safety**: Gin handles routing, strict JSON decoding, IP rate limiting, bounded Argon2id verification, structured logging (`slog`), dual-pool lifecycle, and SQLSTATE-to-HTTP error mapping.
 - **Single-path horizontal layers**: after the `2026-12-18` refactor, the codebase converges on layered `internal/` packages (`entity`, `dao`, `service`, `handler`, `router`, `server`) plus the self-contained `internal/admin/` feature package.
 
@@ -34,7 +34,7 @@ flowchart LR
 | `internal/handler` | HTTP DTOs, `DecodeStrictJSON`, `ParsePositiveID`, `HealthHandler`, `IAMHandler`, `SchedulingHandler`, `RegistrationHandler` | `entity`, `httpx`, `middleware`, `service` |
 | `internal/admin` | Self-contained admin endpoints (`POST /admin/users`, `PUT/DELETE /admin/users/:id/student`, `PUT /admin/users/:id/roles/:role`) | `entity`, `httpx`, `middleware` |
 | `internal/service` | Business validation (`> 0` IDs, non-blank reason), consumer-side `Store` interfaces, Argon2id hashing/verification with `MAX_PASSWORD_HASHES` semaphore + dummy hash | `entity`, `httpx`, `middleware` |
-| `internal/dao` | `IAMDAO`, `SchedulingDAO`, `RegistrationDAO`; calls 10 `sqlc` methods on `database.Querier` and 7 table-returning functions on `database.DBTX`; `40001` retry on safe reads & `cancel_underfilled` | `database`, `entity`, `httpx`, `middleware` |
+| `internal/dao` | `IAMDAO`, `SchedulingDAO`, `RegistrationDAO`; calls 10 `sqlc` methods on `database.Querier` and 8 table-returning functions on `database.DBTX`; `40001` retry on safe reads & `cancel_underfilled` | `database`, `entity`, `httpx`, `middleware` |
 | `internal/entity` | Distinct domain IDs (`UserID`, `AuthVersion`, `RoleCode`, `OfferingID`, `SectionID`, `LabID`, `SemesterID`, `EnrollmentID`, `StudentID`, `CourseID`), `ErrInvalidCredentials`, domain structs | stdlib only |
 | `internal/database` | `NewPool`, `Store` (`Queries()`, `DB()`, `Ping`, `WithTx`, `Close`), `sqlc`-generated `Queries` & models, contract/pool integration tests | `config` (in integration test) |
 | `internal/httpx` | `ErrorResponse`, sentinel errors (`ErrInvalidRequest`..`ErrRateLimited`), `WriteError`, `DecodeStrictJSON` (`8192` bytes), `ParsePositiveID`, `RetryOnSerializationConflict` | `gin`, `pgconn` |
@@ -44,14 +44,14 @@ flowchart LR
 Supporting top-level directories:
 - `db/`: role bootstrap ([db/init/01_create_roles.sql](../db/init/01_create_roles.sql)), authoritative `goose` migrations ([db/migrations/](../db/migrations/)), and `sqlc` codegen inputs ([db/queries/](../db/queries/), [db/sqlc/](../db/sqlc/)).
 - `docker/`: local PostgreSQL 19 Compose ([compose.local.yaml](../docker/compose.local.yaml)), production Compose ([compose.prod.yaml](../docker/compose.prod.yaml)), and multi-stage Go builder ([Dockerfile](../docker/Dockerfile)).
-- `web/`: Next.js App Router + thin BFF proxy ([README.md](../web/README.md), [web/AGENTS.md](../web/AGENTS.md)); deployed independently and never embedded or served by `cmd/api`.
+- `web/`: Next.js App Router + thin BFF proxy ([docs/ui.md](ui.md), [web/README.md](../web/README.md), [web/AGENTS.md](../web/AGENTS.md)); deployed independently and never embedded or served by `cmd/api`.
 
 ## 3. Trust Boundaries & Runtime Isolation
 
 1. **Three PostgreSQL role tiers**:
    - `reg_owner` (`MIGRATION_DATABASE_URL`): owns all schemas/tables/functions, used strictly by `goose` migrations and test setup; never opened by `cmd/api`.
    - `reg_auth` (`AUTH_DATABASE_URL`, `AUTH_DB_MAX_CONNS=2`): `USAGE ON SCHEMA api` + `EXECUTE` on `api.login_material` and `api.open_session` only. Isolates login spikes from registration traffic.
-   - `reg_app` (`DATABASE_URL`, `DB_MAX_CONNS=16`): `USAGE ON SCHEMA api` + `EXECUTE` on the remaining 15 `api.*` functions. Direct table access returns `42501`.
+   - `reg_app` (`DATABASE_URL`, `DB_MAX_CONNS=16`): `USAGE ON SCHEMA api` + `EXECUTE` on the remaining 16 `api.*` functions. Direct table access returns `42501`.
 2. **Zero-DB `BearerAuth` + DB-enforced RBAC**:
    - `middleware.BearerAuth()` rejects missing/malformed headers or non-32-byte raw base64url tokens in memory, hashes the token with SHA-256 into `middleware.SessionDigest`, and stores it via an unexported context key.
    - Every authenticated `api.*` call invokes `iam.require_actor(p_digest, p_permission)` inside PostgreSQL, avoiding a second DB round-trip in middleware.
@@ -64,21 +64,21 @@ Supporting top-level directories:
 
 ## 4. Database Access & Retry Policy
 
-- **Hybrid `sqlc` + `pgx` (`DBTX`)**: `sqlc v1.31.1` generates typed code for the 10 supported `api.*` functions from [db/sqlc/00_api_contract.sql](../db/sqlc/00_api_contract.sql) and [db/queries/api.sql](../db/queries/api.sql). The 7 `RETURNS TABLE(...)` / multi-row set-returning functions (`api.login_material`, `api.me`, `api.semesters`, `api.offerings`, `api.request_section`, `api.my_enrollments`, `api.my_enrollment_details`) are queried directly via `database.DBTX` in `internal/dao/`.
+- **Hybrid `sqlc` + `pgx` (`DBTX`)**: `sqlc v1.31.1` generates typed code for the 10 supported `api.*` functions from [db/sqlc/00_api_contract.sql](../db/sqlc/00_api_contract.sql) and [db/queries/api.sql](../db/queries/api.sql). The 8 `RETURNS TABLE(...)` / multi-row set-returning functions (`api.login_material`, `api.me`, `api.semesters`, `api.offerings`, `api.request_section`, `api.registration_request_status`, `api.my_enrollments`, `api.my_enrollment_details`) are queried directly via `database.DBTX` in `internal/dao/`.
 - **Retry on `40001` (`httpx.RetryOnSerializationConflict`)**:
-  - Enabled (up to 3 attempts, 5–15ms jittered backoff) only for read queries (`IAMDAO.Me`, `SchedulingDAO.ListSemesters`, `SchedulingDAO.ListOfferings`, `SchedulingDAO.ListClassOptions`, `RegistrationDAO.ListMyEnrollments`, `RegistrationDAO.ListMyEnrollmentDetails`, `RegistrationDAO.ListUnderfilledSections`, `RegistrationDAO.ListCorequisiteReviews`) and `RegistrationDAO.CancelUnderfilled`.
+  - Enabled (up to 3 attempts, 5–15ms jittered backoff) only for read queries (`IAMDAO.Me`, `SchedulingDAO.ListSemesters`, `SchedulingDAO.ListOfferings`, `SchedulingDAO.ListClassOptions`, `RegistrationDAO.GetRegistrationRequestStatus`, `RegistrationDAO.ListMyEnrollments`, `RegistrationDAO.ListMyEnrollmentDetails`, `RegistrationDAO.ListUnderfilledSections`, `RegistrationDAO.ListCorequisiteReviews`) and `RegistrationDAO.CancelUnderfilled`.
   - **Forbidden** on `RegistrationDAO.RequestSection` (`POST /api/v1/registrations`), `CancelEnrollment`, and `IAMDAO` auth calls to prevent duplicate turn numbers/receipts or ambiguous commits.
 
 ## 5. Deviations from the 2026-12-17 Design Spec
 
-The PostgreSQL schema, 11 `api.*` contracts, dual pools, and HTTP behavior match the approved design. The following structural/naming changes occurred during implementation and the `2026-12-18` refactor:
+The PostgreSQL schema, 11 initial `api.*` contracts (extended to 18 in `00007`–`00008`), dual pools, and HTTP behavior match the approved design. The following structural/naming changes occurred during implementation and the `2026-12-18` refactor:
 
 | Area | Approved Design (`2026-12-17`) | Actual Implementation |
 |---|---|---|
 | Go package layout | Vertical `internal/modules/{iam,scheduling,registration}` + `internal/server/router.go` | Layered `internal/{entity,dao,service,handler,router,server}` + `internal/admin/` |
 | Entrypoint & server wiring | `cmd/api/main.go` opens pools and wires router directly; `server.NewRouter(RouterDeps)` | `cmd/api/main.go` delegates to `server.Run()`; `server.NewHandler` wires stores into `router.New(router.Deps)` |
 | Token & error symbols | `iam.SessionDigest`, `ErrTooManyAuthAttempts`, exported `ReceiptResponse` | `middleware.SessionDigest`, `httpx.ErrRateLimited` (`429`), unexported registration DTOs (`receiptResponse`) |
-| Docker & web BFF | Root `compose.yaml`; no `web/` | `docker/{compose.local.yaml,compose.prod.yaml,Dockerfile,nginx.conf}` + Next.js App Router + BFF in `web/` |
+| Docker & web BFF | Root `compose.yaml`; no `web/` | `docker/{compose.local.yaml,compose.prod.yaml,Dockerfile,nginx.conf}` + Next.js App Router + BFF in `web/` ([docs/ui.md](ui.md)) |
 | Test isolation & fixtures | `TEST_*_DSN` env vars; references external `03_kiem_thu.sql` & `seed.sql` | `Makefile` isolates `TEST_DB` (`course_registration_test`), `LOAD_DB` (`course_registration_load`), and `E2E_DB` (`course_registration_e2e`); `db/tests/03_kiem_thu.sql` and `db/fixtures/seed.sql` live in-repo alongside `cmd/manage seed-dev` |
 | Admin cancellation audit | `confirmed_by` text column on `section_cancellations` | `00005_iam_and_api.sql` also adds `confirmed_by_user_id bigint REFERENCES iam.users(id)` populated by `api.cancel_underfilled` |
 | CI integration | Assumed existing CI | [.github/workflows/ci.yml](../.github/workflows/ci.yml) runs `check`, `integration`, `web`, and `e2e` jobs |

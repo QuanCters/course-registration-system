@@ -3,6 +3,18 @@
   "majorInfo": "Ngành: {major}",
   "semesterLabel": "Học kỳ",
   "noActivePeriod": "Hiện chưa trong khung giờ đăng ký",
+  "periods": {
+    "heading": "Lịch các đợt đăng ký",
+    "phaseColumn": "Đợt đăng ký",
+    "opensColumn": "Mở cổng",
+    "closesColumn": "Đóng cổng",
+    "permissionsColumn": "Quyền thao tác",
+    "statusColumn": "Trạng thái",
+    "statusOpen": "Đang mở",
+    "statusUpcoming": "Sắp mở",
+    "statusClosed": "Đã đóng",
+    "unscheduled": "Chưa thiết lập"
+  },
   "periodPhase": {
     "official": "Đợt chính thức",
     "supplementary": "Đợt bổ sung",
@@ -58,12 +70,14 @@
     "policyCode": "Chính sách: {code}"
   },
   "recovery": {
-    "syncingTitle": "Mất phản hồi từ máy chủ — đang đồng bộ lại trạng thái",
-    "syncingBody": "Hệ thống không tự gửi lại yêu cầu đăng ký để tránh thao tác trùng. Vui lòng chờ tải lại danh sách từ database.",
+    "syncingTitle": "Mất phản hồi từ máy chủ — đang xác minh kết quả yêu cầu",
+    "syncingBody": "Hệ thống không tự gửi lại yêu cầu để tránh thao tác trùng. Đang tra cứu kết quả giao dịch trong database.",
     "syncedTitle": "Đã đồng bộ trạng thái mới nhất từ database",
     "syncedBody": "Hãy kiểm tra lại danh sách đã đăng ký và số chỗ còn trống bên dưới trước khi thực hiện thao tác tiếp theo.",
     "failedTitle": "Chưa thể đồng bộ lại trạng thái",
-    "failedBody": "Kết nối vẫn gián đoạn. Các nút đăng ký tạm khóa để bảo vệ dữ liệu; hãy bấm Tải lại trạng thái khi mạng ổn định."
+    "failedBody": "Kết nối vẫn gián đoạn. Các nút đăng ký tạm khóa để bảo vệ dữ liệu; hãy bấm Tải lại trạng thái khi mạng ổn định.",
+    "failedNotRecordedTitle": "Chưa xác nhận được kết quả xử lý của yêu cầu vừa gửi",
+    "failedNotRecordedBody": "Máy chủ chưa ghi nhận biên nhận cho mã yêu cầu này (có thể yêu cầu bị rớt trước khi tới database hoặc đã hủy bỏ). Hãy kiểm tra danh sách bên dưới và bấm Tải lại trạng thái trước khi thao tác tiếp."
   },
   "missingStudentProfile": "Tài khoản hiện tại chưa được liên kết hồ sơ sinh viên."
 }

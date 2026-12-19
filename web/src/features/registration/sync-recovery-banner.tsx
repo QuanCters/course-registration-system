@@ -8,9 +8,11 @@ import type { SyncRecoveryStatus } from "@/stores/registration-ui-store";
 
 export function SyncRecoveryBanner({
   status,
+  message,
   onManualResync,
 }: {
   status: SyncRecoveryStatus;
+  message?: string | null;
   onManualResync: () => void;
 }): React.JSX.Element | null {
   const { t } = useTranslation();
@@ -49,6 +51,8 @@ export function SyncRecoveryBanner({
     );
   }
 
+  const isNotRecorded = message === "request_not_recorded";
+
   return (
     <div
       role="alert"
@@ -57,8 +61,16 @@ export function SyncRecoveryBanner({
       <div className="flex items-start gap-3">
         <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
         <div>
-          <p className="font-semibold">{t("registration.recovery.failedTitle")}</p>
-          <p className="mt-0.5 text-xs text-rose-900">{t("registration.recovery.failedBody")}</p>
+          <p className="font-semibold">
+            {isNotRecorded
+              ? t("registration.recovery.failedNotRecordedTitle")
+              : t("registration.recovery.failedTitle")}
+          </p>
+          <p className="mt-0.5 text-xs text-rose-900">
+            {isNotRecorded
+              ? t("registration.recovery.failedNotRecordedBody")
+              : t("registration.recovery.failedBody")}
+          </p>
         </div>
       </div>
       <Button size="sm" variant="secondary" onClick={onManualResync}>

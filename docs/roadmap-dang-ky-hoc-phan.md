@@ -4,14 +4,14 @@
 
 Đây là backlog đề xuất dựa trên báo cáo tích hợp Phase 1. Các ô trống thể hiện việc cần triển khai hoặc xác nhận lại trong repository. Mốc tính theo kết quả nghiệm thu vì chưa có quy mô đội và lịch mở cổng.
 
-## Điểm xuất phát
+## Điểm xuất phát (sau M1 & M1.6)
 
-| Nhóm | Đã có theo báo cáo | Việc tiếp theo |
+| Nhóm | Hiện trạng đã xác minh trong repository | Việc tiếp theo (M2–M6) |
 |---|---|---|
-| Tài khoản | Đăng nhập, đăng xuất, phiên, gán và thu hồi vai trò | Cấp tài khoản, liên kết hồ sơ, đổi và đặt lại mật khẩu |
-| Sinh viên | API xem tổ hợp của một lần mở môn, xem đăng ký cá nhân, đăng ký, đổi và hủy | Danh sách môn theo kỳ, tìm kiếm, lịch, hạn mức, giao diện và tra biên nhận |
-| Phòng đào tạo | API lớp thiếu sĩ số, xác nhận hủy và xem danh sách cần rà soát song hành | Cấu hình kỳ, nhập dữ liệu, xử lý hồ sơ, chốt kỳ và xuất danh sách |
-| Nền tảng | 8 schema, 11 hàm API, 10 endpoint nghiệp vụ, migration, bộ kiểm thử và workflow CI | Kiểm chứng CI trên runner, đo tải thực tế, kiểm tra phục hồi |
+| Tài khoản | Đăng nhập, đăng xuất, phiên `HttpOnly` cookie, BFF CSRF/allowlist, cấp tài khoản, liên kết sinh viên, gán/thu hồi vai trò | Nhập hàng loạt, đổi/đặt lại mật khẩu, khóa tài khoản |
+| Sinh viên | Đầy đủ luồng tra cứu kỳ/đợt/lớp, tìm kiếm phân trang, đăng ký/đổi/hủy, giao diện mới (`#032b91`, bảng lịch các đợt) và phục hồi theo `request_id` ([docs/ui.md](ui.md)) | Thời khóa biểu tuần, bộ lọc chi tiết, xem lịch sử biên nhận rộng |
+| Phòng đào tạo | API lớp thiếu sĩ số, xác nhận hủy, rà soát song hành | Cấu hình kỳ, nhập dữ liệu, chốt kỳ và xuất danh sách |
+| Nền tảng | 8 schema, migration `00001`–`00009`, 18 hàm `api.*`, 17 endpoint `/api/v1/*` + 2 `/health`, Go/SQL test & Playwright E2E | Benchmark burst 10.000–15.000 toàn luồng qua BFF trên môi trường triển khai |
 | Đối soát | Hàm nội bộ `policy.below_minimum` và `registration.close_enrollment` | Bổ sung quyền, API, giao diện hoặc công cụ nhập theo lô |
 
 **Phạm vi** gồm đăng ký học phần và dữ liệu tối thiểu để xét điều kiện. Điểm chi tiết, học phí, lớp sinh hoạt, chương trình đào tạo riêng và danh sách chờ nằm ngoài phạm vi. Các trạng thái đã học, đã đạt hoặc chưa đạt được nhập từ nguồn đào tạo.
@@ -27,6 +27,19 @@
 - [x] **M1.5** Hiển thị lý do từ chối. Nếu mất phản hồi, tải lại trạng thái trước khi đề nghị thao tác tiếp. Không tự gửi lại yêu cầu đăng ký.
 
 **Nghiệm thu:** Hai sinh viên cùng chọn chỗ cuối. Một người nhận chỗ, người còn lại thấy lý do. Đổi sang nhóm đầy vẫn giữ nguyên đăng ký cũ. Tải lại trang cho kết quả khớp database.
+
+## Mốc 1.6 · Ổn định tải, phục hồi giao dịch và giao diện cổng sinh viên
+
+Hoàn thiện độ tin cậy giao diện và hiệu năng truy vấn sau review M1 trước khi triển khai M2:
+
+- [x] **M1.6.1** Khôi phục CI `docs-check` (xử lý liên kết tới đường dẫn gitignored trong [runbook.md](runbook.md) và [check_docs.py](../scripts/check_docs.py)) và đồng bộ tài liệu.
+- [x] **M1.6.2** Tự động mở khóa nút đăng ký theo mốc `opens_at`/`closes_at` không cần F5 và đồng bộ lại khi nhận `P1001`/`P1014` ([options.ts](../web/src/lib/query/options.ts)).
+- [x] **M1.6.3** Ghi nhận kết quả theo `request_id` trong PostgreSQL (`00008_request_id_recovery.sql`), thêm `GET /api/v1/registrations/requests/:requestId`, và frontend chỉ báo `synced` sau khi xác nhận kết quả (không tự gửi lại POST).
+- [x] **M1.6.4** Migration `00009_enrollment_index_and_offerings_pagination.sql` tối ưu index `enrollments_student_offering_all` + phân trang trước khi tính sĩ số trong `api.offerings`, kết hợp debounce ô tìm kiếm `300ms`.
+- [x] **M1.6.5** Giữ timeout `ApiClient` suốt quá trình đọc body + kiểm tra schema JSON, invalidation theo đúng `offeringId` khi hủy môn, hiển thị tên học phần và xóa lựa chọn cũ khi đổi tìm kiếm/trang.
+- [x] **M1.6.6** Bổ sung regression test (30 Vitest tests, 7 Playwright E2E specs) và áp dụng giao diện thương hiệu `#032b91` + bảng lịch các đợt đăng ký lên nền M1.6 (chi tiết tại [docs/ui.md](ui.md)).
+- [ ] **M1.6.7** Benchmark toàn luồng 10.000–15.000 request qua BFF *(hiện đã chạy `TEST_BURST=10000 make test-load` Go → PostgreSQL với `drift=0`, và `make bench-bff` đo loopback 100 lượt đọc / 20 lượt ghi qua BFF)*.
+- [ ] **M1.6.8** Tổng hợp P50, P95, P99, timeout, pool wait và counter drift ở tải 10.000–15.000 qua full stack Next.js → Go → PostgreSQL trên hạ tầng mục tiêu.
 
 ## Mốc 2 · Chuẩn bị hồ sơ và danh mục toàn trường
 
@@ -70,7 +83,7 @@
 
 ## Mốc 5 · Diễn tập và mở cổng toàn trường
 
-**Bắt đầu đo hiệu năng từ M1.** Hoàn tất các tiêu chí dưới đây trước khi mở đồng loạt. Benchmark trong báo cáo là một lượt 10.000 yêu cầu với pool 16, P95 khoảng 8,97 giây khi phân tán và 18,59 giây khi tranh một lớp. Chưa có ngưỡng độ trễ được phê duyệt.
+**Bắt đầu đo hiệu năng từ M1.** Hoàn tất các tiêu chí dưới đây trước khi mở đồng loạt. Sau tối ưu M1.6 (`00009`), lượt đo cục bộ `TEST_BURST=10000 make test-load` (Go → PostgreSQL, pool 16) đạt `spread` P95 `9,486s` (`00000:10000`, `drift=0`) và `hot` P95 `18,478s` (`00000:120`, `drift=0`), và `make bench-bff` đo 100 lượt đọc / 20 lượt ghi qua Next.js BFF đạt `93,7 RPS` đọc / `57,3 RPS` ghi. Vẫn cần đo burst lớn toàn luồng qua BFF trước khi phê duyệt ngưỡng triển khai thực tế.
 
 - [ ] **M5.1** Đo riêng thời gian đợi pool, khóa, SQL, ghi biên nhận và HTTP. Theo dõi lỗi, số chỗ, độ trễ và sai lệch sĩ số trong lúc vận hành.
 - [ ] **M5.2** Chạy CI trên runner thật. Kiểm thử giao dịch đồng thời khi cùng sinh viên chọn hai môn vượt trần, khi đổi nhóm và khi trường hủy lớp. Kiểm tra nhánh SQLSTATE `40001` ở DB và retry của Go riêng biệt.

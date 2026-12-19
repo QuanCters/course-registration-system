@@ -39,26 +39,43 @@ export function AppHeader({
   }
 
   return (
-    <header className="border-b border-slate-200 bg-white">
-      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-3 sm:px-6">
-        <div>
-          <h1 className="text-lg font-semibold text-slate-900">{t("common.appTitle")}</h1>
-          {me && (
-            <p className="text-xs text-slate-600">
-              {me.student_code && me.full_name
-                ? t("registration.studentInfo", { name: me.full_name, code: me.student_code })
-                : me.username}
-              {me.major_name ? ` · ${t("registration.majorInfo", { major: me.major_name })}` : ""}
-            </p>
-          )}
+    <header className="bg-[#032b91] text-white shadow-xs">
+      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-2.5 sm:px-6">
+        <div className="flex items-center gap-3">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src="/hcmut.png"
+            alt={t("common.appTitle")}
+            width={36}
+            height={36}
+            className="h-9 w-9 shrink-0 rounded-md object-contain drop-shadow-[0_0_2px_rgba(255,255,255,0.85)]"
+          />
+          <div>
+            <h1 className="text-base font-bold uppercase tracking-wide text-white sm:text-lg">
+              {t("common.appTitle")}
+            </h1>
+            {me && (
+              <p className="text-xs text-blue-100">
+                {me.student_code && me.full_name
+                  ? t("registration.studentInfo", { name: me.full_name, code: me.student_code })
+                  : me.username}
+                {me.major_name ? ` · ${t("registration.majorInfo", { major: me.major_name })}` : ""}
+              </p>
+            )}
+          </div>
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 p-0.5">
-            <Globe className="ml-1.5 h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+          <div className="inline-flex items-center gap-1 rounded-md border border-white/25 bg-white/10 p-0.5">
+            <Globe className="ml-1.5 h-3.5 w-3.5 text-blue-100" aria-hidden="true" />
             <Button
               size="sm"
-              variant={locale === "vi" ? "primary" : "ghost"}
+              variant={locale === "vi" ? "secondary" : "ghost"}
+              className={
+                locale === "vi"
+                  ? "border-transparent bg-white text-[#032b91] hover:bg-blue-50"
+                  : "text-white hover:bg-white/15"
+              }
               onClick={() => setLocale("vi")}
               aria-pressed={locale === "vi"}
             >
@@ -66,7 +83,12 @@ export function AppHeader({
             </Button>
             <Button
               size="sm"
-              variant={locale === "en" ? "primary" : "ghost"}
+              variant={locale === "en" ? "secondary" : "ghost"}
+              className={
+                locale === "en"
+                  ? "border-transparent bg-white text-[#032b91] hover:bg-blue-50"
+                  : "text-white hover:bg-white/15"
+              }
               onClick={() => setLocale("en")}
               aria-pressed={locale === "en"}
             >
@@ -78,6 +100,7 @@ export function AppHeader({
             <Button
               size="sm"
               variant="secondary"
+              className="border-white/30 bg-white/10 text-white hover:bg-white/20"
               onClick={handleLogout}
               disabled={loggingOut}
             >

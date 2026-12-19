@@ -92,8 +92,12 @@ func (stubRegistrationStore) RequestSection(context.Context, middleware.SessionD
 	return entity.Receipt{Accepted: true, ResultCode: "enrolled"}, nil
 }
 
-func (stubRegistrationStore) CancelEnrollment(context.Context, middleware.SessionDigest, entity.EnrollmentID) error {
+func (stubRegistrationStore) CancelEnrollment(context.Context, middleware.SessionDigest, entity.CancelEnrollmentInput) error {
 	return nil
+}
+
+func (stubRegistrationStore) GetRegistrationRequestStatus(context.Context, middleware.SessionDigest, string) (entity.RegistrationRequestStatus, error) {
+	return entity.RegistrationRequestStatus{}, nil
 }
 
 func (stubRegistrationStore) ListMyEnrollments(context.Context, middleware.SessionDigest, entity.SemesterID) ([]entity.Enrollment, error) {

@@ -5,6 +5,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { LocaleProvider } from "@/lib/i18n";
 import { createApiClient, ApiClientError } from "@/lib/api/client";
+import { getNextSemesterTransitionDelayMs } from "@/lib/query/options";
+import { queryKeys } from "@/lib/query/keys";
 import { useRegistrationUIStore } from "@/stores/registration-ui-store";
 import { LoginForm } from "@/features/auth/login-form";
 import { RegistrationWorkspace } from "@/features/registration/registration-workspace";
@@ -288,7 +290,11 @@ describe("Student login, registration flow, and M1.5 recovery", () => {
     const client = createApiClient({ fetchImpl: fetchMock });
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
 
-    renderWithProviders(<RegistrationWorkspace client={client} />, qc, "vi");
+    renderWithProviders(
+      <RegistrationWorkspace client={client} recoveryPollDelaysMs={[0, 10]} />,
+      qc,
+      "vi",
+    );
 
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /CS101/ })).toBeInTheDocument();
@@ -313,7 +319,8 @@ describe("Student login, registration flow, and M1.5 recovery", () => {
     await waitFor(() => {
       expect(screen.getByText(/Nhóm thực hành đã đầy/)).toBeInTheDocument();
     });
-    expect(postBodies[0]).toEqual({ section_id: 201, lab_id: 301, existing_id: 900 });
+    expect(postBodies[0]).toMatchObject({ section_id: 201, lab_id: 301, existing_id: 900 });
+    expect(typeof postBodies[0].request_id).toBe("string");
     expect(screen.getByText("Tổng tín chỉ đang giữ: 4 / 21")).toBeInTheDocument();
 
     // Adjustment period blocks register on MATH101 (no existing enrollment)
@@ -382,6 +389,30 @@ describe("Student login, registration flow, and M1.5 recovery", () => {
         }
         return new Response(JSON.stringify({ items: [] }), { status: 200 });
       }
+      if (url.startsWith("/api/v1/registrations/requests/")) {
+        const reqId = url.split("/").pop() ?? "";
+        if (failResync) {
+          return new Response(JSON.stringify({ code: "bad_gateway", error: "down" }), { status: 502 });
+        }
+        return new Response(
+          JSON.stringify({
+            request_id: reqId,
+            found: true,
+            operation: "register",
+            status: "completed",
+            http_status: 200,
+            receipt: {
+              turn_no: 11,
+              accepted: true,
+              result_code: "00000",
+              detail: "Thành công",
+              enrollment_id: 901,
+              policy_code: "v1",
+            },
+          }),
+          { status: 200 },
+        );
+      }
       if (url === "/api/v1/registrations" && method === "POST") {
         registrationPostCount++;
         throw new DOMException("Timed out", "AbortError");
@@ -393,7 +424,11 @@ describe("Student login, registration flow, and M1.5 recovery", () => {
     const client = createApiClient({ fetchImpl: fetchMock, onUnauthorized });
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
 
-    renderWithProviders(<RegistrationWorkspace client={client} />, qc, "vi");
+    renderWithProviders(
+      <RegistrationWorkspace client={client} recoveryPollDelaysMs={[0, 10]} />,
+      qc,
+      "vi",
+    );
 
     await waitFor(() => {
       expect(screen.getByText("CS101")).toBeInTheDocument();
@@ -497,7 +532,11 @@ describe("Student login, registration flow, and M1.5 recovery", () => {
     const client = createApiClient({ fetchImpl: fetchMock });
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
 
-    renderWithProviders(<RegistrationWorkspace client={client} />, qc, "vi");
+    renderWithProviders(
+      <RegistrationWorkspace client={client} recoveryPollDelaysMs={[0, 10]} />,
+      qc,
+      "vi",
+    );
 
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /CS101/ })).toBeInTheDocument();
@@ -528,6 +567,331 @@ describe("Student login, registration flow, and M1.5 recovery", () => {
     await waitFor(() => {
       expect(screen.getByText(/Không thể kết nối tới máy chủ nghiệp vụ/)).toBeInTheDocument();
     });
+    expect(screen.getByTestId("submit-option-201-302")).toBeDisabled();
+  });
+
+  it("auto-unlocks when registration window opens without reload and refreshes on P1001/P1014", async () => {
+    const now = Date.now();
+    const opensAt = new Date(now + 120).toISOString();
+    const closesAt = new Date(now + 60_000).toISOString();
+    expect(
+      getNextSemesterTransitionDelayMs(
+        [
+          {
+            ...makeSemesters().items[0],
+            active_period: null,
+            periods: [
+              {
+                period_id: 10,
+                phase: "official",
+                opens_at: opensAt,
+                closes_at: closesAt,
+                can_register: true,
+                can_switch: true,
+                can_cancel: true,
+              },
+            ],
+          },
+        ],
+        now,
+      ),
+    ).toBe(120 + 150);
+
+    let semesterCalls = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url === "/api/v1/me") return new Response(JSON.stringify(baseMe), { status: 200 });
+      if (url === "/api/v1/semesters") {
+        semesterCalls++;
+        if (semesterCalls === 1) {
+          return new Response(
+            JSON.stringify({
+              items: [
+                {
+                  ...makeSemesters().items[0],
+                  active_period: null,
+                  periods: [
+                    {
+                      period_id: 10,
+                      phase: "official",
+                      opens_at: opensAt,
+                      closes_at: closesAt,
+                      can_register: true,
+                      can_switch: true,
+                      can_cancel: true,
+                    },
+                  ],
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify(makeSemesters({ can_register: true })), { status: 200 });
+      }
+      if (url.startsWith("/api/v1/semesters/1/offerings")) {
+        return new Response(JSON.stringify(baseOfferings), { status: 200 });
+      }
+      if (url === "/api/v1/offerings/100/sections") {
+        return new Response(JSON.stringify(cs101Sections), { status: 200 });
+      }
+      if (url.startsWith("/api/v1/enrollments/details")) {
+        return new Response(JSON.stringify({ items: [] }), { status: 200 });
+      }
+      if (url === "/api/v1/registrations" && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            turn_no: 2,
+            accepted: false,
+            result_code: "P1001",
+            detail: "closed",
+            enrollment_id: null,
+            policy_code: "v1",
+          }),
+          { status: 409 },
+        );
+      }
+      throw new Error(`Unexpected ${method} ${url}`);
+    });
+
+    const client = createApiClient({ fetchImpl: fetchMock });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    renderWithProviders(<RegistrationWorkspace client={client} searchDebounceMs={0} />, qc, "vi");
+
+    await waitFor(() => expect(screen.getByRole("button", { name: /CS101/ })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /CS101/ }));
+    await waitFor(() => expect(screen.getByTestId("submit-option-201-302")).toBeDisabled());
+
+    // Without reload, boundary timer fires and unlocks registration button
+    await waitFor(() => expect(screen.getByTestId("submit-option-201-302")).toBeEnabled(), {
+      timeout: 2000,
+    });
+    expect(semesterCalls).toBeGreaterThanOrEqual(2);
+
+    // Receiving P1001 also invalidates semesters
+    const beforeP1001Calls = semesterCalls;
+    fireEvent.click(screen.getByTestId("submit-option-201-302"));
+    await waitFor(() => expect(semesterCalls).toBeGreaterThan(beforeP1001Calls));
+  });
+
+  it("handles truncated JSON, mid-body timeouts, delayed recovery, cancel cache invalidation, and search reset", async () => {
+    // 1) Client rejects truncated JSON and mid-body stream errors on 200 OK instead of resolving null
+    const truncatedClient = createApiClient({
+      fetchImpl: vi.fn(async () => new Response('{"turn_no":1,"accepted":', { status: 200 })),
+    });
+    await expect(truncatedClient.requestSection({ section_id: 1 })).rejects.toMatchObject({
+      isUncertainNetwork: true,
+    });
+
+    const brokenBodyClient = createApiClient({
+      fetchImpl: vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        text: async () => {
+          throw new TypeError("body stream lost");
+        },
+      } as unknown as Response)),
+    });
+    await expect(brokenBodyClient.requestSection({ section_id: 1 })).rejects.toMatchObject({
+      isUncertainNetwork: true,
+    });
+
+    const slowBodyClient = createApiClient({
+      timeoutMs: 30,
+      fetchImpl: vi.fn(async (_input, init) => ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        text: () =>
+          new Promise<string>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => {
+              reject(new DOMException("aborted", "AbortError"));
+            });
+          }),
+      } as unknown as Response)),
+    });
+    await expect(slowBodyClient.requestSection({ section_id: 1 })).rejects.toMatchObject({
+      code: "network_uncertain",
+      isUncertainNetwork: true,
+    });
+
+    // 2) Delayed commit recovery stays syncing while found=false and only marks synced once request_id is found,
+    //    plus cancelling A while viewing B invalidates A's sections cache, and search clears offering selection.
+    let statusLookupCalls = 0;
+    let cs101SectionFetches = 0;
+    let mathSectionFetches = 0;
+    let currentEnrollments: EnrollmentDetailsResponse = {
+      items: [
+        {
+          enrollment_id: 900,
+          offering_id: 100,
+          course_id: 11,
+          course_code: "CS101",
+          course_name: "Nhập môn Lập trình",
+          section_id: 201,
+          section_code: "L01",
+          lab_id: 302,
+          lab_code: "TH2",
+          credits: 4,
+          status: "active",
+        },
+      ],
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url === "/api/v1/me") return new Response(JSON.stringify(baseMe), { status: 200 });
+      if (url === "/api/v1/semesters") return new Response(JSON.stringify(makeSemesters()), { status: 200 });
+      if (url.startsWith("/api/v1/semesters/1/offerings")) {
+        return new Response(JSON.stringify(baseOfferings), { status: 200 });
+      }
+      if (url === "/api/v1/offerings/100/sections") {
+        cs101SectionFetches++;
+        return new Response(JSON.stringify(cs101Sections), { status: 200 });
+      }
+      if (url === "/api/v1/offerings/101/sections") {
+        mathSectionFetches++;
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                offering_id: 101,
+                section_id: 202,
+                section_code: "L01",
+                lab_id: null,
+                lab_code: null,
+                section_capacity: 5,
+                lab_capacity: null,
+                section_enrollment: 0,
+                lab_enrollment: null,
+                section_remaining: 5,
+                lab_remaining: null,
+                available_seats: 5,
+              },
+            ],
+          } satisfies SectionsResponse),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith("/api/v1/enrollments/details")) {
+        return new Response(JSON.stringify(currentEnrollments), { status: 200 });
+      }
+      if (url === "/api/v1/registrations/cancel" && method === "POST") {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        expect(body.offering_id).toBeUndefined();
+        currentEnrollments = { items: [] };
+        return new Response(null, { status: 204 });
+      }
+      if (url === "/api/v1/registrations" && method === "POST") {
+        throw new DOMException("Timed out", "AbortError");
+      }
+      if (url.startsWith("/api/v1/registrations/requests/")) {
+        statusLookupCalls++;
+        const reqId = url.split("/").pop() ?? "";
+        if (statusLookupCalls === 1) {
+          return new Response(JSON.stringify({ request_id: reqId, found: false }), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify({
+            request_id: reqId,
+            found: true,
+            operation: "register",
+            status: "completed",
+            http_status: 200,
+            receipt: {
+              turn_no: 42,
+              accepted: true,
+              result_code: "00000",
+              detail: "ok",
+              enrollment_id: 902,
+              policy_code: "v1",
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected ${method} ${url}`);
+    });
+
+    const client = createApiClient({ fetchImpl: fetchMock });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    renderWithProviders(
+      <RegistrationWorkspace client={client} searchDebounceMs={0} recoveryPollDelaysMs={[0, 20]} />,
+      qc,
+      "vi",
+    );
+
+    await waitFor(() => expect(screen.getByRole("button", { name: /CS101/ })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /CS101/ }));
+    await waitFor(() => expect(screen.getByTestId("selected-offering-heading")).toHaveTextContent("CS101 — Nhập môn Lập trình"));
+
+    // Select MATH101 (B) while CS101 (A) is enrolled, then cancel CS101 -> CS101 sections cache must refetch
+    fireEvent.click(screen.getByRole("button", { name: /MATH101/ }));
+    await waitFor(() => expect(screen.getByTestId("selected-offering-heading")).toHaveTextContent("MATH101 — Giải tích 1"));
+    const csBeforeCancel = cs101SectionFetches;
+    const mathBeforeCancel = mathSectionFetches;
+
+    fireEvent.click(screen.getByRole("button", { name: "Hủy đăng ký" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Xác nhận" }));
+    await waitFor(() => expect(screen.getByText("Chưa có đăng ký nào trong học kỳ này.")).toBeInTheDocument());
+    expect(qc.getQueryState(queryKeys.sections(100))?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(queryKeys.sections(101))?.isInvalidated).toBe(false);
+    expect(mathSectionFetches).toBe(mathBeforeCancel);
+
+    // Switching back to CS101 immediately refetches because its sections cache was invalidated
+    fireEvent.click(screen.getByRole("button", { name: /CS101/ }));
+    await waitFor(() => expect(cs101SectionFetches).toBeGreaterThan(csBeforeCancel));
+
+    // Search clears selected offering so user cannot act on stale section panel
+    fireEvent.change(screen.getByLabelText("Tìm theo mã môn hoặc tên môn..."), { target: { value: "MATH" } });
+    await waitFor(() => expect(screen.queryByTestId("selected-offering-heading")).not.toBeInTheDocument());
+
+    // Re-select MATH101 and trigger delayed-commit recovery
+    fireEvent.click(await screen.findByRole("button", { name: /MATH101/ }));
+    const submitMath = await screen.findByTestId("submit-option-202-none");
+    fireEvent.click(submitMath);
+
+    await waitFor(() => expect(screen.getByText("Đã đồng bộ trạng thái mới nhất từ database")).toBeInTheDocument());
+    expect(statusLookupCalls).toBe(2);
+    expect(screen.getByText(/Đăng ký thành công \(Lượt #42\)/)).toBeInTheDocument();
+  });
+
+  it("enters sync_failed without false synced message when request_id remains unrecorded", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url === "/api/v1/me") return new Response(JSON.stringify(baseMe), { status: 200 });
+      if (url === "/api/v1/semesters") return new Response(JSON.stringify(makeSemesters()), { status: 200 });
+      if (url.startsWith("/api/v1/semesters/1/offerings")) return new Response(JSON.stringify(baseOfferings), { status: 200 });
+      if (url === "/api/v1/offerings/100/sections") return new Response(JSON.stringify(cs101Sections), { status: 200 });
+      if (url.startsWith("/api/v1/enrollments/details")) return new Response(JSON.stringify({ items: [] }), { status: 200 });
+      if (url === "/api/v1/registrations" && method === "POST") throw new DOMException("Timed out", "AbortError");
+      if (url.startsWith("/api/v1/registrations/requests/")) {
+        const reqId = url.split("/").pop() ?? "";
+        return new Response(JSON.stringify({ request_id: reqId, found: false }), { status: 200 });
+      }
+      throw new Error(`Unexpected ${method} ${url}`);
+    });
+
+    const client = createApiClient({ fetchImpl: fetchMock });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    renderWithProviders(
+      <RegistrationWorkspace client={client} searchDebounceMs={0} recoveryPollDelaysMs={[0, 10]} />,
+      qc,
+      "vi",
+    );
+
+    await waitFor(() => expect(screen.getByRole("button", { name: /CS101/ })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /CS101/ }));
+    fireEvent.click(await screen.findByTestId("submit-option-201-302"));
+
+    await waitFor(() =>
+      expect(screen.getByText("Chưa xác nhận được kết quả xử lý của yêu cầu vừa gửi")).toBeInTheDocument(),
+    );
+    expect(screen.queryByText("Đã đồng bộ trạng thái mới nhất từ database")).not.toBeInTheDocument();
     expect(screen.getByTestId("submit-option-201-302")).toBeDisabled();
   });
 });

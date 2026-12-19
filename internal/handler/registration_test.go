@@ -28,6 +28,7 @@ func newRegistrationTestRouter(h *RegistrationHandler) *gin.Engine {
 	authed := r.Group("/api/v1", middleware.BearerAuth())
 	authed.POST("/registrations", h.RequestSection)
 	authed.POST("/registrations/cancel", h.CancelEnrollment)
+	authed.GET("/registrations/requests/:requestId", h.GetRegistrationRequestStatus)
 	authed.GET("/enrollments", h.ListMyEnrollments)
 	authed.GET("/enrollments/details", h.ListMyEnrollmentDetails)
 	authed.GET("/registrar/underfilled-sections", h.ListUnderfilledSections)
@@ -146,8 +147,11 @@ func TestRequestSection(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, want %d (body=%s)", rec.Code, http.StatusOK, rec.Body.String())
 		}
-		if gotSQL == "" || len(gotArgs) != 4 {
+		if gotSQL == "" || len(gotArgs) != 5 {
 			t.Fatalf("unexpected query call: sql=%q args=%v", gotSQL, gotArgs)
+		}
+		if reqUUID, ok := gotArgs[4].(pgtype.UUID); !ok || reqUUID.Valid {
+			t.Fatalf("requestIDArg = %v, want invalid pgtype.UUID", gotArgs[4])
 		}
 		if !bytes.Equal(gotArgs[0].([]byte), expectedDigest.Bytes()) {
 			t.Fatalf("digest mismatch")
@@ -913,7 +917,7 @@ func TestRegistrationServiceValidation(t *testing.T) {
 	if _, err := svc.RequestSection(ctx, digest, entity.RequestSectionInput{SectionID: 1, ExistingID: &zeroExisting}); !errors.Is(err, httpx.ErrInvalidRequest) {
 		t.Fatalf("RequestSection zero existing: got %v, want ErrInvalidRequest", err)
 	}
-	if err := svc.CancelEnrollment(ctx, digest, 0); !errors.Is(err, httpx.ErrInvalidRequest) {
+	if err := svc.CancelEnrollment(ctx, digest, entity.CancelEnrollmentInput{EnrollmentID: 0}); !errors.Is(err, httpx.ErrInvalidRequest) {
 		t.Fatalf("CancelEnrollment zero id: got %v, want ErrInvalidRequest", err)
 	}
 	if _, err := svc.ListMyEnrollments(ctx, digest, 0); !errors.Is(err, httpx.ErrInvalidRequest) {
@@ -999,6 +1003,117 @@ func TestListMyEnrollmentDetails(t *testing.T) {
 		r403.ServeHTTP(rec403, req)
 		if rec403.Code != http.StatusForbidden {
 			t.Fatalf("status=%d, want 403", rec403.Code)
+		}
+	})
+}
+
+func TestRequestIDValidationAndStatusEndpoint(t *testing.T) {
+	token, _ := makeBearerToken(41)
+
+	t.Run("rejects invalid request_id on request_section, cancel, and status lookup without touching DB", func(t *testing.T) {
+		called := false
+		db := &fakeDBTX{
+			queryRowFn: func(context.Context, string, ...any) pgx.Row {
+				called = true
+				return fakeRow{scanFn: func(...any) error { return nil }}
+			},
+		}
+		q := &fakeQuerier{
+			cancelEnrollmentFn: func(context.Context, database.CancelEnrollmentParams) error {
+				called = true
+				return nil
+			},
+		}
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(q, db))))
+
+		req1 := httptest.NewRequest(http.MethodPost, "/api/v1/registrations", bytes.NewBufferString(`{"section_id":10,"request_id":"not-a-uuid"}`))
+		req1.Header.Set("Authorization", "Bearer "+token)
+		rec1 := httptest.NewRecorder()
+		r.ServeHTTP(rec1, req1)
+		if rec1.Code != http.StatusBadRequest {
+			t.Fatalf("request_section invalid request_id status=%d, want 400", rec1.Code)
+		}
+
+		req2 := httptest.NewRequest(http.MethodPost, "/api/v1/registrations/cancel", bytes.NewBufferString(`{"enrollment_id":10,"request_id":"123"}`))
+		req2.Header.Set("Authorization", "Bearer "+token)
+		rec2 := httptest.NewRecorder()
+		r.ServeHTTP(rec2, req2)
+		if rec2.Code != http.StatusBadRequest {
+			t.Fatalf("cancel invalid request_id status=%d, want 400", rec2.Code)
+		}
+
+		req3 := httptest.NewRequest(http.MethodGet, "/api/v1/registrations/requests/invalid-uuid", nil)
+		req3.Header.Set("Authorization", "Bearer "+token)
+		rec3 := httptest.NewRecorder()
+		r.ServeHTTP(rec3, req3)
+		if rec3.Code != http.StatusBadRequest {
+			t.Fatalf("status lookup invalid requestId status=%d, want 400", rec3.Code)
+		}
+
+		if called {
+			t.Fatal("DB must not be called for invalid request_id")
+		}
+	})
+
+	t.Run("GET /registrations/requests/:requestId handles found=false, found=true receipt, and retries 40001", func(t *testing.T) {
+		const reqID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+		var attempts int
+		db := &fakeDBTX{
+			queryRowFn: func(context.Context, string, ...any) pgx.Row {
+				attempts++
+				if attempts == 1 {
+					return fakeRow{scanFn: func(...any) error { return &pgconn.PgError{Code: "40001", Message: "serialization"} }}
+				}
+				if attempts == 2 {
+					return fakeRow{scanFn: func(dest ...any) error {
+						*dest[0].(*bool) = false
+						return nil
+					}}
+				}
+				return fakeRow{scanFn: func(dest ...any) error {
+					turnNo := int64(7)
+					eid := int64(501)
+					*dest[0].(*bool) = true
+					*dest[1].(*pgtype.Text) = pgtype.Text{String: "register", Valid: true}
+					*dest[2].(*pgtype.Text) = pgtype.Text{String: "completed", Valid: true}
+					*dest[3].(*pgtype.Int2) = pgtype.Int2{Int16: 200, Valid: true}
+					*dest[4].(*pgtype.Text) = pgtype.Text{String: "00000", Valid: true}
+					*dest[5].(*pgtype.Text) = pgtype.Text{String: "Thành công", Valid: true}
+					*dest[6].(**int64) = &turnNo
+					*dest[7].(**int64) = &eid
+					*dest[8].(*pgtype.Text) = pgtype.Text{String: "v1", Valid: true}
+					return nil
+				}}
+			},
+		}
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(&fakeQuerier{}, db))))
+
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/registrations/requests/"+reqID, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec1 := httptest.NewRecorder()
+		r.ServeHTTP(rec1, req)
+		if rec1.Code != http.StatusOK || attempts != 2 {
+			t.Fatalf("first lookup status=%d attempts=%d body=%s", rec1.Code, attempts, rec1.Body.String())
+		}
+		var notFound registrationRequestStatusResponse
+		if err := json.Unmarshal(rec1.Body.Bytes(), &notFound); err != nil {
+			t.Fatal(err)
+		}
+		if notFound.Found || notFound.RequestID != reqID || notFound.Receipt != nil {
+			t.Fatalf("unexpected notFound response: %+v", notFound)
+		}
+
+		rec2 := httptest.NewRecorder()
+		r.ServeHTTP(rec2, req)
+		if rec2.Code != http.StatusOK {
+			t.Fatalf("second lookup status=%d body=%s", rec2.Code, rec2.Body.String())
+		}
+		var found registrationRequestStatusResponse
+		if err := json.Unmarshal(rec2.Body.Bytes(), &found); err != nil {
+			t.Fatal(err)
+		}
+		if !found.Found || found.Operation != "register" || found.Status != "completed" || found.HTTPStatus != 200 || found.Receipt == nil || found.Receipt.TurnNo != 7 {
+			t.Fatalf("unexpected found response: %+v", found)
 		}
 	})
 }

@@ -273,6 +273,30 @@ describe("Property tests: ApiClient, enrollment state, and M1.5 recovery", () =>
               }
               return new Response(JSON.stringify({ items: [] }), { status: 200 });
             }
+            if (url.startsWith("/api/v1/registrations/requests/")) {
+              const reqId = url.split("/").pop() ?? "";
+              if (resyncShouldFail) {
+                return new Response(JSON.stringify({ code: "bad_gateway", error: "down" }), { status: 502 });
+              }
+              return new Response(
+                JSON.stringify({
+                  request_id: reqId,
+                  found: true,
+                  operation: "register",
+                  status: "completed",
+                  http_status: 200,
+                  receipt: {
+                    turn_no: 100,
+                    accepted: true,
+                    result_code: "00000",
+                    detail: "ok",
+                    enrollment_id: 501,
+                    policy_code: "v1",
+                  },
+                }),
+                { status: 200 },
+              );
+            }
             if (url === "/api/v1/registrations" && method === "POST") {
               postCount++;
               if (uncertainMode === "abort") throw new DOMException("aborted", "AbortError");
@@ -289,7 +313,7 @@ describe("Property tests: ApiClient, enrollment state, and M1.5 recovery", () =>
           render(
             <LocaleProvider initialLocale="vi">
               <QueryClientProvider client={qc}>
-                <RegistrationWorkspace client={client} />
+                <RegistrationWorkspace client={client} recoveryPollDelaysMs={[0, 10]} />
               </QueryClientProvider>
             </LocaleProvider>,
           );

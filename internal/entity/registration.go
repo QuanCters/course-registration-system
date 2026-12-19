@@ -19,6 +19,23 @@ type RequestSectionInput struct {
 	SectionID  SectionID
 	LabID      *LabID
 	ExistingID *EnrollmentID
+	RequestID  *string
+}
+
+// CancelEnrollmentInput holds validated parameters for cancelling an active enrollment.
+type CancelEnrollmentInput struct {
+	EnrollmentID EnrollmentID
+	RequestID    *string
+}
+
+// RegistrationRequestStatus represents the persisted outcome of a student write request identified by request_id.
+type RegistrationRequestStatus struct {
+	RequestID  string
+	Found      bool
+	Operation  string
+	Status     string
+	HTTPStatus int16
+	Receipt    *Receipt
 }
 
 // Receipt represents the audit registration receipt returned by api.request_section.

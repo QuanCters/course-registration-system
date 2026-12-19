@@ -1,5 +1,7 @@
 {
   "appTitle": "Hệ thống Đăng ký Học phần",
+  "institution": "Cổng Đăng ký Học phần Trực tuyến",
+  "footerNote": "Xác thực phiên tập trung qua BFF · Dữ liệu đồng bộ nguyên tử với PostgreSQL",
   "language": "Ngôn ngữ",
   "languages": {
     "vi": "Tiếng Việt",

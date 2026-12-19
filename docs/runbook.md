@@ -52,26 +52,28 @@ Verifies:
 - `make test-sql`: runs the self-contained PostgreSQL regression suite [db/tests/03_kiem_thu.sql](../db/tests/03_kiem_thu.sql) (`BEGIN ... ROLLBACK`).
 - `make test-integration`:
   - `TestStoreIntegration`: `appStore` (`reg_app`) and `authStore` (`reg_auth`) privilege boundaries (`42501` on cross-calls/direct tables) and `WithTx` commit/rollback.
-  - `TestAPIContractMatchesMigrations`: `pg_proc` / `pg_attribute` parity against [db/sqlc/00_api_contract.sql](../db/sqlc/00_api_contract.sql) and all 17 `api.*` signatures.
-  - `TestAPIEndToEndIntegration`, `TestMilestone1AdminDiscoveryAndTrustedProxyIntegration`, & `Test*RulesIntegration`: 17-endpoint Gin + PostgreSQL 19 E2E, trusted-proxy rate-limit isolation, and business-rule regression coverage.
+  - `TestAPIContractMatchesMigrations`: `pg_proc` / `pg_attribute` parity against [db/sqlc/00_api_contract.sql](../db/sqlc/00_api_contract.sql) and all 18 `api.*` signatures.
+  - `TestAPIEndToEndIntegration`, `TestMilestone1AdminDiscoveryAndTrustedProxyIntegration`, & `Test*RulesIntegration`: 18-endpoint Gin + PostgreSQL 19 E2E, trusted-proxy rate-limit isolation, and business-rule regression coverage.
   - `TestConcurrent*Integration`: concurrent hot-section race, bidirectional switch deadlock check, and login semaphore behavior.
   *(Safety guard: integration tests refuse to truncate a benchmark-seeded database containing `sv%` fixture users.)*
 
 ### Frontend Unit, Full-Stack Playwright E2E & BFF Benchmark (`web/`)
 
+Full frontend architecture and recovery details live in [docs/ui.md](ui.md). Note that `web/public/` (`hcmut.png`, `Lock.svg`) must be present in `.next/standalone/public` for standalone runs (automated in [web/Dockerfile](../web/Dockerfile) and [scripts/run_web_e2e.sh](../scripts/run_web_e2e.sh)).
+
 ```bash
 make web-install    # Install Next.js + Playwright dependencies via pnpm
-make web-check      # eslint, tsc --noEmit, Vitest/RTL, and standalone next build
-make web-e2e        # Isolated course_registration_e2e DB -> Go :18080 -> Next.js :13000 -> Playwright
+make web-check      # eslint, tsc --noEmit, Vitest/RTL (5 files, 30 tests), and standalone next build
+make web-e2e        # Isolated course_registration_e2e DB -> Go :18080 -> Next.js :13000 -> Playwright (7 specs)
 make bench-bff      # Measure Go direct vs Next.js BFF latency (scripts/bench_bff.mjs)
 ```
 
-Baseline `make bench-bff` measurement (`2026-12-18`, local loopback, isolated `course_registration_e2e`, `CONCURRENCY=10`, `READ_ITERATIONS=100` 3-route read bundles, `WRITE_ITERATIONS=20` serial `register + cancel` roundtrips):
+Baseline `make bench-bff` measurement (`2026-12-19`, local loopback after M1.6 + new UI port, isolated `course_registration_e2e`, `CONCURRENCY=10`, `READ_ITERATIONS=100` 3-route read bundles, `WRITE_ITERATIONS=20` serial `register + cancel` roundtrips):
 
 | Workload | Go Direct (`:18080`) | Next.js BFF (`:13000 -> :18080`) |
 |---|---|---|
-| Read bundle (3 GETs/iter, 100x @ 10 conc) | `311.5 RPS` · P50 `23.71ms` · P95 `97.67ms` · P99 `114.43ms` | `79.0 RPS` · P50 `123.63ms` · P95 `159.60ms` · P99 `211.07ms` |
-| Write roundtrip (`register` + `cancel`, 20x serial) | `68.7 RPS` · P50 `11.17ms` · P95 `20.29ms` · P99 `47.63ms` | `54.9 RPS` · P50 `18.09ms` · P95 `19.13ms` · P99 `24.26ms` |
+| Read bundle (3 GETs/iter, 100x @ 10 conc) | `363.2 RPS` · P50 `19.76ms` · P95 `89.47ms` · P99 `95.52ms` | `93.7 RPS` · P50 `100.08ms` · P95 `148.11ms` · P99 `178.05ms` |
+| Write roundtrip (`register` + `cancel`, 20x serial) | `71.1 RPS` · P50 `10.34ms` · P95 `17.78ms` · P99 `52.61ms` | `57.3 RPS` · P50 `17.27ms` · P95 `18.82ms` · P99 `20.74ms` |
 
 ### Tier 3 — Runtime Binary Smoke Gate
 
@@ -103,7 +105,7 @@ TEST_BURST=10000 make test-load
 ## 4. Schema & Codegen Workflow
 
 ```bash
-make migrate-create name=<change_name>   # Never edit applied migrations 00001..00006
+make migrate-create name=<change_name>   # Never edit applied migrations 00001..00009
 make migrate-up
 make sqlc                                # Regenerates internal/database/*.go from db/sqlc/ & db/queries/
 make check
@@ -119,6 +121,6 @@ Never run [db/sqlc/00_api_contract.sql](../db/sqlc/00_api_contract.sql) against 
 | `00006_api_grants.sql` fails on `migrate-up` | `reg_app` or `reg_auth` missing | Run `make db-bootstrap` before `make migrate-up` |
 | SQLSTATE `42501` from app or auth pool | Missing grant migration, wrong DSN (`reg_auth` vs `reg_app`), or staff account lacks `student_id` | Check `DATABASE_URL` vs `AUTH_DATABASE_URL`, add a new grant migration, or verify user role/student profile |
 | `409 P1001` / `P1014` during testing | `registration.registration_periods` window closed or `adjustment` phase blocks `register` | Set `opens_at`/`closes_at` on the desired phase in `registration.registration_periods` |
-| `No packages found` in IDE for `*_integration_test.go` / `load_test.go` | `gopls` missing `-tags=integration,load` | Configured in [.zed/settings.json](../.zed/settings.json) for Zed; add `"gopls": {"buildFlags": ["-tags=integration,load"]}` in your editor |
+| `No packages found` in IDE for `*_integration_test.go` / `load_test.go` | `gopls` missing `-tags=integration,load` | Configure `.zed/settings.json` (gitignored) or your editor's `gopls` settings with `"gopls": {"buildFlags": ["-tags=integration,load"]}` |
 | `make test-integration` fails with `refusing to run destructive...` | `TEST_OWNER_DSN` points to a `seed.sql` benchmark DB | Reset `TEST_DB` (`course_registration_test`) via `make db-test-reset` |
 | Host `psql` `\l` fails against PostgreSQL 19 | Older local `psql` (< 17) queries removed `daticulocale` column in `\l` | Use standard SQL (`SELECT datname FROM pg_database;`) or container `psql` inside `postgres:19-alpine` |

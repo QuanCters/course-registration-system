@@ -1,6 +1,6 @@
 # API Contracts
 
-All HTTP endpoints are wired in [internal/router/router.go](../internal/router/router.go). Operational setup and verification commands live in [docs/runbook.md](runbook.md).
+All HTTP endpoints are wired in [internal/router/router.go](../internal/router/router.go). Operational setup and verification commands live in [docs/runbook.md](runbook.md); the browser-facing Next.js BFF proxy (`/api/auth/login`, `/api/auth/logout`, `/api/v1/[...path]` 9-route student allowlist) is documented in [docs/ui.md](ui.md).
 
 ## 1. Global HTTP Conventions
 
@@ -108,7 +108,7 @@ All HTTP endpoints are wired in [internal/router/router.go](../internal/router/r
 
 #### 10. `POST /api/v1/registrations`
 - **Auth / Pool**: `BearerAuth` (`enrollment.create` or `enrollment.switch` + non-null `student_id`) → `appStore` (`api.request_section`, **NO retry on `40001`**).
-- **Request**: `{"section_id": <int64 > 0>, "lab_id"?: <int64 > 0 | null>, "existing_id"?: <int64 > 0 | null>}` (omitted or `null` optional fields map to SQL `NULL`; unknown fields like `student_id` fail with `400`).
+- **Request**: `{"section_id": <int64 > 0>, "lab_id"?: <int64 > 0 | null>, "existing_id"?: <int64 > 0 | null>, "request_id"?: <uuid string | null>}` (omitted or `null` optional fields map to SQL `NULL`; unknown fields like `student_id` and malformed `request_id` fail with `400`). Providing `request_id` records the final outcome in `audit.client_request_outcomes` so interrupted responses can be looked up and duplicate submissions with the same `request_id` return the original receipt idempotently.
 - **Response**:
   - `200 OK` (`accepted: true`, `result_code: "00000"`) or `409 Conflict` (`accepted: false`, receipt-level business rejection `P1001`–`P1014`, `P1018`, `P1021`, `P1023`):
     ```json
@@ -126,11 +126,18 @@ All HTTP endpoints are wired in [internal/router/router.go](../internal/router/r
 
 #### 11. `POST /api/v1/registrations/cancel`
 - **Auth / Pool**: `BearerAuth` (`enrollment.cancel` permission; note `api.cancel_enrollment` rejects null `student_id` with `P1018` `409` rather than `42501` `403`) → `appStore` (`api.cancel_enrollment`, **NO retry**).
-- **Request**: `{"enrollment_id": <int64 > 0>}`.
+- **Request**: `{"enrollment_id": <int64 > 0>, "request_id"?: <uuid string | null>}`.
 - **Response**: `204 No Content`.
 - **Errors**: `400`, `401`, `403` (`42501` missing `enrollment.cancel` permission), `409` (`P1018` null `student_id` or missing/inactive/non-owned enrollment, `P1001` closed window, `P1014` disallowed phase, `P1012` corequisite violated by self-cancellation, `concurrency_conflict`).
 
-#### 12. `GET /api/v1/enrollments?semester_id=<id>`
+#### 12. `GET /api/v1/registrations/requests/:requestId`
+- **Auth / Pool**: `BearerAuth` (`enrollment.read` + non-null `student_id`) → `appStore` (`api.registration_request_status`, retries `40001` ≤ 3).
+- **Params**: `:requestId` canonical UUID string (`400 invalid_request` if invalid).
+- **Response `200 OK`**:
+  - Absent or belonging to another student: `{"request_id": "...", "found": false}`
+  - Recorded outcome: `{"request_id": "...", "found": true, "operation": "register"|"cancel", "status": "completed"|"rejected", "http_status": 200|204|409, "receipt"?: {...}}` (`receipt` present when `operation = "register"`).
+
+#### 13. `GET /api/v1/enrollments?semester_id=<id>`
 - **Auth / Pool**: `BearerAuth` (`enrollment.read` + non-null `student_id`) → `appStore` (`api.my_enrollments`, retries `40001` ≤ 3).
 - **Query**: `semester_id` required positive `int64`.
 - **Response `200 OK`**:
@@ -142,24 +149,24 @@ All HTTP endpoints are wired in [internal/router/router.go](../internal/router/r
   }
   ```
 
-#### 13. `GET /api/v1/enrollments/details?semester_id=<id>`
+#### 14. `GET /api/v1/enrollments/details?semester_id=<id>`
 - **Auth / Pool**: `BearerAuth` (`enrollment.read` + non-null `student_id`) → `appStore` (`api.my_enrollment_details`, retries `40001` ≤ 3).
 - **Query**: `semester_id` required positive `int64`.
 - **Response `200 OK`**: `{"items": [...]}` ordered by `e.id`, returning enriched labels (`offering_id`, `course_id`, `course_code`, `course_name`, `section_id`, `section_code`, `lab_id`, `lab_code`, `credits`, `status`) without duplicating label logic in the Next.js BFF.
 
 ### Registrar Workflows
 
-#### 14. `GET /api/v1/registrar/underfilled-sections?semester_id=<id>`
+#### 15. `GET /api/v1/registrar/underfilled-sections?semester_id=<id>`
 - **Auth / Pool**: `BearerAuth` (`section.review`) → `appStore` (`api.underfilled`, retries `40001` ≤ 3).
 - **Query**: `semester_id` required positive `int64`.
 - **Response `200 OK`**: `{"items": [...]}` (only sections where `underfilled = true`, `cancelled_at IS NULL`, `has_results = false`) with fields `section_id`, `section_code`, `offering_id`, `semester_id`, `course_id`, `capacity`, `min_enrollment` (`*int16`), `active_count`, `remaining_seats`, `cancelled_at` (`*time.Time`), `has_results`, `underfilled`, `missing_count`.
 
-#### 15. `GET /api/v1/registrar/corequisite-reviews?semester_id=<id>`
+#### 16. `GET /api/v1/registrar/corequisite-reviews?semester_id=<id>`
 - **Auth / Pool**: `BearerAuth` (`section.review`) → `appStore` (`api.review_corequisites`, retries `40001` ≤ 3).
 - **Query**: `semester_id` required positive `int64`.
 - **Response `200 OK`**: `{"items": [...]}` with fields `enrollment_id`, `student_id`, `section_id`, `lab_id` (`*int64`), `semester_id`, `course_id`, `group_no`, `cancelled_section_ids` (`[]int64`, never `null`), `last_cancellation_at` (RFC3339), `missing_requirement`.
 
-#### 16. `POST /api/v1/registrar/cancel-section`
+#### 17. `POST /api/v1/registrar/cancel-section`
 - **Auth / Pool**: `BearerAuth` (`section.cancel`) → `appStore` (`api.cancel_underfilled`, retries `40001` ≤ 3).
 - **Request**: `{"section_id": <int64 > 0>, "reason": "<non-blank string>"}` (`reason` is trimmed before persistence).
 - **Response `200 OK`**: `{"affected": <int32>}`.

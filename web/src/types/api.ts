@@ -135,8 +135,19 @@ export interface RegistrationRequest {
   section_id: number;
   lab_id?: number | null;
   existing_id?: number | null;
+  request_id?: string;
 }
 
 export interface CancelRegistrationRequest {
   enrollment_id: number;
+  request_id?: string;
+}
+
+export interface RegistrationRequestStatusResponse {
+  request_id: string;
+  found: boolean;
+  operation?: "register" | "cancel";
+  status?: "completed" | "rejected";
+  http_status?: number;
+  receipt?: ReceiptResponse;
 }

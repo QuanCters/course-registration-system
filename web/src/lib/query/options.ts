@@ -1,10 +1,100 @@
 "use client";
 
+import { useEffect, useRef } from "react";
 import { QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiClientError, useApiClient, type ApiClient } from "@/lib/api/client";
+import { ApiClientError, defaultApiClient, useApiClient, type ApiClient } from "@/lib/api/client";
 import { useRegistrationUIStore } from "@/stores/registration-ui-store";
-import type { CancelRegistrationRequest, RegistrationRequest } from "@/types/api";
+import type { RegistrationRequest, SemesterItem } from "@/types/api";
 import { queryKeys } from "./keys";
+
+const MAX_SETTIMEOUT_MS = 2_147_483_647;
+const PERIOD_BOUNDARY_BUFFER_MS = 150;
+const CLOCK_SKEW_GRACE_MS = 5_000;
+const CLOCK_SKEW_RETRY_MS = 1_000;
+const PERIOD_ERROR_CODES = new Set(["P1001", "P1014"]);
+const DEFAULT_RECOVERY_POLL_DELAYS_MS = [0, 200, 400, 800, 1500, 2000];
+
+export function createRequestId(): string {
+  if (typeof globalThis.crypto?.randomUUID === "function") {
+    return globalThis.crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof globalThis.crypto?.getRandomValues === "function") {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function getNextSemesterTransitionDelayMs(
+  semesters: SemesterItem[] | undefined,
+  nowMs: number = Date.now(),
+): number | null {
+  if (!semesters || semesters.length === 0) {
+    return null;
+  }
+
+  let nearestMs: number | null = null;
+  let needsSkewRetry = false;
+
+  for (const semester of semesters) {
+    const activeClosesMs = semester.active_period
+      ? Date.parse(semester.active_period.closes_at)
+      : NaN;
+    if (
+      semester.active_period &&
+      Number.isFinite(activeClosesMs) &&
+      activeClosesMs <= nowMs &&
+      nowMs - activeClosesMs <= CLOCK_SKEW_GRACE_MS
+    ) {
+      needsSkewRetry = true;
+    }
+
+    const periods = semester.active_period
+      ? [...semester.periods, semester.active_period]
+      : semester.periods;
+    for (const period of periods) {
+      const opensMs = Date.parse(period.opens_at);
+      if (
+        !semester.active_period &&
+        Number.isFinite(opensMs) &&
+        opensMs <= nowMs &&
+        nowMs - opensMs <= CLOCK_SKEW_GRACE_MS
+      ) {
+        needsSkewRetry = true;
+      }
+
+      for (const ts of [opensMs, Date.parse(period.closes_at)]) {
+        if (!Number.isFinite(ts) || ts <= nowMs) {
+          continue;
+        }
+        if (nearestMs === null || ts < nearestMs) {
+          nearestMs = ts;
+        }
+      }
+    }
+  }
+
+  if (needsSkewRetry) {
+    return CLOCK_SKEW_RETRY_MS;
+  }
+
+  if (nearestMs === null) {
+    return null;
+  }
+
+  return Math.min(nearestMs - nowMs + PERIOD_BOUNDARY_BUFFER_MS, MAX_SETTIMEOUT_MS);
+}
 
 export function createAppQueryClient(): QueryClient {
   return new QueryClient({
@@ -28,15 +118,52 @@ export function createAppQueryClient(): QueryClient {
   });
 }
 
+export interface ResyncOptions {
+  client?: ApiClient;
+  requestId?: string | null;
+  requireConfirmation?: boolean;
+  pollDelaysMs?: number[];
+}
+
 export async function resyncRegistrationState(
   queryClient: QueryClient,
   semesterId: number | null,
   offeringId: number | null,
+  options: ResyncOptions = {},
 ): Promise<boolean> {
   const store = useRegistrationUIStore.getState();
-  store.setSyncRecovery("syncing", "network_uncertain");
+  const client = options.client ?? defaultApiClient;
+  const requestId = options.requestId ?? null;
+  const requireConfirmation = options.requireConfirmation ?? false;
+  const pollDelaysMs = options.pollDelaysMs ?? DEFAULT_RECOVERY_POLL_DELAYS_MS;
+
+  store.setSyncRecovery("syncing", "network_uncertain", { requestId, offeringId });
 
   try {
+    let requestConfirmed = !requireConfirmation || !requestId;
+
+    if (requestId) {
+      const delays = requireConfirmation ? pollDelaysMs : [0];
+      for (const delayMs of delays) {
+        if (delayMs > 0) {
+          await sleep(delayMs);
+        }
+        const status = await client.getRegistrationRequestStatus(requestId);
+        if (status.found) {
+          requestConfirmed = true;
+          const currentStore = useRegistrationUIStore.getState();
+          if (status.operation === "register" && status.receipt) {
+            currentStore.setLastReceipt(status.receipt);
+            currentStore.setLastError(null);
+          } else if (status.operation === "cancel") {
+            currentStore.setLastReceipt(null);
+            currentStore.setLastError(null);
+          }
+          break;
+        }
+      }
+    }
+
     const tasks: Array<Promise<unknown>> = [];
     if (semesterId !== null) {
       tasks.push(
@@ -61,11 +188,21 @@ export async function resyncRegistrationState(
       );
     }
     await Promise.all(tasks);
+
+    if (!requestConfirmed) {
+      useRegistrationUIStore
+        .getState()
+        .setSyncRecovery("sync_failed", "request_not_recorded", { requestId, offeringId });
+      return false;
+    }
+
     useRegistrationUIStore.getState().setSyncRecovery("synced", null);
     return true;
   } catch (err) {
     const msg = err instanceof ApiClientError ? err.code : "network_uncertain";
-    useRegistrationUIStore.getState().setSyncRecovery("sync_failed", msg);
+    useRegistrationUIStore
+      .getState()
+      .setSyncRecovery("sync_failed", msg, { requestId, offeringId });
     return false;
   }
 }
@@ -80,10 +217,25 @@ export function useMeQuery(clientOverride?: ApiClient) {
 
 export function useSemestersQuery(clientOverride?: ApiClient) {
   const client = useApiClient(clientOverride);
-  return useQuery({
+  const queryClient = useQueryClient();
+  const query = useQuery({
     queryKey: queryKeys.semesters,
     queryFn: () => client.getSemesters(),
+    refetchOnWindowFocus: true,
   });
+
+  useEffect(() => {
+    const delayMs = getNextSemesterTransitionDelayMs(query.data?.items);
+    if (delayMs === null) {
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.semesters });
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [query.data, query.dataUpdatedAt, queryClient]);
+
+  return query;
 }
 
 export function useOfferingsQuery(
@@ -127,19 +279,26 @@ export function useRequestSectionMutation(
   semesterId: number | null,
   offeringId: number | null,
   clientOverride?: ApiClient,
+  pollDelaysMs?: number[],
 ) {
   const client = useApiClient(clientOverride);
   const queryClient = useQueryClient();
+  const activeRequestIdRef = useRef<string | null>(null);
 
   return useMutation({
     retry: false,
-    mutationFn: (body: RegistrationRequest) => client.requestSection(body),
+    mutationFn: (body: RegistrationRequest) => {
+      const requestId = body.request_id ?? createRequestId();
+      activeRequestIdRef.current = requestId;
+      return client.requestSection({ ...body, request_id: requestId });
+    },
     onMutate: () => {
       const store = useRegistrationUIStore.getState();
       store.setLastReceipt(null);
       store.setLastError(null);
     },
     onSuccess: async (receipt) => {
+      activeRequestIdRef.current = null;
       const store = useRegistrationUIStore.getState();
       store.setLastReceipt(receipt);
       store.setLastError(null);
@@ -152,12 +311,17 @@ export function useRequestSectionMutation(
         await queryClient.invalidateQueries({ queryKey: queryKeys.sections(offeringId) });
       }
     },
-    onError: async (error) => {
+    onError: async (error, variables) => {
+      const requestId = variables.request_id ?? activeRequestIdRef.current;
+      activeRequestIdRef.current = null;
       const store = useRegistrationUIStore.getState();
       if (error instanceof ApiClientError) {
         if (error.receipt) {
           store.setLastReceipt(error.receipt);
           store.setLastError(null);
+          if (PERIOD_ERROR_CODES.has(error.receipt.result_code)) {
+            await queryClient.invalidateQueries({ queryKey: queryKeys.semesters });
+          }
           if (semesterId !== null) {
             await queryClient.invalidateQueries({ queryKey: queryKeys.enrollmentDetails(semesterId) });
             await queryClient.invalidateQueries({ queryKey: queryKeys.offeringsBySemester(semesterId) });
@@ -168,10 +332,18 @@ export function useRequestSectionMutation(
           return;
         }
         if (error.isUncertainNetwork) {
-          await resyncRegistrationState(queryClient, semesterId, offeringId);
+          await resyncRegistrationState(queryClient, semesterId, offeringId, {
+            client,
+            requestId,
+            requireConfirmation: true,
+            pollDelaysMs,
+          });
           return;
         }
         store.setLastError({ code: error.code, detail: error.detail });
+        if (PERIOD_ERROR_CODES.has(error.code)) {
+          await queryClient.invalidateQueries({ queryKey: queryKeys.semesters });
+        }
         if (error.status === 409) {
           if (semesterId !== null) {
             await queryClient.invalidateQueries({ queryKey: queryKeys.enrollmentDetails(semesterId) });
@@ -183,28 +355,50 @@ export function useRequestSectionMutation(
         }
         return;
       }
-      await resyncRegistrationState(queryClient, semesterId, offeringId);
+      await resyncRegistrationState(queryClient, semesterId, offeringId, {
+        client,
+        requestId,
+        requireConfirmation: true,
+        pollDelaysMs,
+      });
     },
   });
 }
 
+export interface CancelEnrollmentMutationVariables {
+  enrollmentId: number;
+  offeringId: number | null;
+  requestId?: string;
+}
+
 export function useCancelEnrollmentMutation(
   semesterId: number | null,
-  offeringId: number | null,
+  fallbackOfferingId: number | null,
   clientOverride?: ApiClient,
+  pollDelaysMs?: number[],
 ) {
   const client = useApiClient(clientOverride);
   const queryClient = useQueryClient();
+  const activeRequestIdRef = useRef<string | null>(null);
 
   return useMutation({
     retry: false,
-    mutationFn: (body: CancelRegistrationRequest) => client.cancelEnrollment(body),
+    mutationFn: (vars: CancelEnrollmentMutationVariables) => {
+      const requestId = vars.requestId ?? createRequestId();
+      activeRequestIdRef.current = requestId;
+      return client.cancelEnrollment({
+        enrollment_id: vars.enrollmentId,
+        request_id: requestId,
+      });
+    },
     onMutate: () => {
       const store = useRegistrationUIStore.getState();
       store.setLastReceipt(null);
       store.setLastError(null);
     },
-    onSuccess: async () => {
+    onSuccess: async (_, vars) => {
+      activeRequestIdRef.current = null;
+      const targetOfferingId = vars.offeringId ?? fallbackOfferingId;
       const store = useRegistrationUIStore.getState();
       store.setLastReceipt(null);
       store.setLastError(null);
@@ -213,21 +407,37 @@ export function useCancelEnrollmentMutation(
         await queryClient.invalidateQueries({ queryKey: queryKeys.enrollmentDetails(semesterId) });
         await queryClient.invalidateQueries({ queryKey: queryKeys.offeringsBySemester(semesterId) });
       }
-      if (offeringId !== null) {
-        await queryClient.invalidateQueries({ queryKey: queryKeys.sections(offeringId) });
+      if (targetOfferingId !== null) {
+        await queryClient.invalidateQueries({ queryKey: queryKeys.sections(targetOfferingId) });
       }
     },
-    onError: async (error) => {
+    onError: async (error, vars) => {
+      const requestId = vars.requestId ?? activeRequestIdRef.current;
+      activeRequestIdRef.current = null;
+      const targetOfferingId = vars.offeringId ?? fallbackOfferingId;
       const store = useRegistrationUIStore.getState();
       if (error instanceof ApiClientError) {
         if (error.isUncertainNetwork) {
-          await resyncRegistrationState(queryClient, semesterId, offeringId);
+          await resyncRegistrationState(queryClient, semesterId, targetOfferingId, {
+            client,
+            requestId,
+            requireConfirmation: true,
+            pollDelaysMs,
+          });
           return;
         }
         store.setLastError({ code: error.code, detail: error.detail });
+        if (PERIOD_ERROR_CODES.has(error.code)) {
+          await queryClient.invalidateQueries({ queryKey: queryKeys.semesters });
+        }
         return;
       }
-      await resyncRegistrationState(queryClient, semesterId, offeringId);
+      await resyncRegistrationState(queryClient, semesterId, targetOfferingId, {
+        client,
+        requestId,
+        requireConfirmation: true,
+        pollDelaysMs,
+      });
     },
   });
 }

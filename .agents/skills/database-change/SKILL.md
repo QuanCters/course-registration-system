@@ -10,7 +10,7 @@ Follow [docs/database.md](../../../docs/database.md) and [docs/business-rules.md
 ## Workflow
 
 1. **Preserve applied migrations & author a new migration (`db/migrations/`)**
-   - **Never** edit previously applied migrations (`00001`–`00006`); introduce all subsequent schema, function, view, and role-grant changes via `make migrate-create name=<name>`.
+   - **Never** edit previously applied migrations (`00001`–`00009`); introduce all subsequent schema, function, view, and role-grant changes via `make migrate-create name=<name>`.
    - Keep `SET LOCAL search_path = pg_catalog, pg_temp;` at the top of `-- +goose Up` (and `RESET search_path;` at the end); never add `BEGIN`/`COMMIT`, `CREATE ROLE`, or hardcoded passwords.
    - Wrap every `CREATE FUNCTION` or `DO $$ ... $$` block containing `;` in `-- +goose StatementBegin` / `-- +goose StatementEnd`.
    - Write a symmetric `-- +goose Down` and verify round-trip (`make db-test-roundtrip`) on disposable `TEST_DB`.
@@ -21,7 +21,7 @@ Follow [docs/database.md](../../../docs/database.md) and [docs/business-rules.md
    - Preserve lock ordering (`course_offerings` `FOR NO KEY UPDATE` -> `students` `FOR UPDATE` -> `sections` `ORDER BY id FOR UPDATE`) and keep business errors in `P1xxx`.
 
 3. **Keep `sqlc` vs direct `pgx` (`DBTX`) synchronized**
-   - If the `api.*` function does **not** use `RETURNS TABLE(...)`, update [db/sqlc/00_api_contract.sql](../../../db/sqlc/00_api_contract.sql) (and view tables if columns changed) and [db/queries/api.sql](../../../db/queries/api.sql), then run `make sqlc`.
+   - If the `api.*` function does **not** use `RETURNS TABLE(...)` (or returns a single scalar/void/view rowset), update [db/sqlc/00_api_contract.sql](../../../db/sqlc/00_api_contract.sql) (and view tables if columns changed) and [db/queries/api.sql](../../../db/queries/api.sql), then run `make sqlc`.
    - If the function uses `RETURNS TABLE(...)`, do **not** alter SQL signatures to appease `sqlc`; query it via `database.DBTX` in `internal/dao/` and update [TestAPIContractMatchesMigrations](../../../internal/database/contract_integration_test.go).
    - **Never** execute `db/sqlc/00_api_contract.sql` against PostgreSQL.
 

@@ -62,7 +62,7 @@ RETURNS void
 LANGUAGE sql
 AS $$ SELECT NULL::void $$;
 
-CREATE FUNCTION api.cancel_enrollment(p_digest bytea, p_enrollment bigint)
+CREATE FUNCTION api.cancel_enrollment(p_digest bytea, p_enrollment bigint, p_request_id uuid)
 RETURNS void
 LANGUAGE sql
 AS $$ SELECT NULL::void $$;

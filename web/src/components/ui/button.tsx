@@ -8,8 +8,8 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
 }
 
 const variantClasses: Record<NonNullable<ButtonProps["variant"]>, string> = {
-  primary: "bg-blue-600 text-white hover:bg-blue-700 disabled:bg-blue-300",
-  secondary: "border border-slate-300 bg-white text-slate-900 hover:bg-slate-50 disabled:opacity-50",
+  primary: "bg-[#032b91] text-white hover:bg-[#03257d] disabled:bg-[#032b91]/45",
+  secondary: "border border-[#d5dce6] bg-white text-slate-900 hover:bg-slate-50 disabled:opacity-50",
   danger: "bg-rose-600 text-white hover:bg-rose-700 disabled:bg-rose-300",
   ghost: "text-slate-700 hover:bg-slate-100 disabled:opacity-50",
 };
@@ -26,7 +26,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       <Comp
         ref={ref}
         type={type}
-        className={`inline-flex items-center justify-center gap-2 rounded-md font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 disabled:cursor-not-allowed ${variantClasses[variant]} ${sizeClasses[size]} ${className}`}
+        className={`inline-flex items-center justify-center gap-2 rounded-md font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#032b91] disabled:cursor-not-allowed ${variantClasses[variant]} ${sizeClasses[size]} ${className}`}
         {...props}
       />
     );

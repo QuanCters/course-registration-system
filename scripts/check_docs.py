@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pathlib
 import re
+import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -29,6 +30,23 @@ ALLOWED_STATUSES = {"VERIFIED", "PARTIAL", "UNTESTED", "PLANNED"}
 FORBIDDEN_PATH_PATTERNS = ("/mnt/c/", "/Users/", "/path/to/", "/home/")
 
 
+def is_git_ignored(path: pathlib.Path) -> bool:
+    if not (ROOT / ".git").exists():
+        return False
+    try:
+        rel = path.relative_to(ROOT)
+    except ValueError:
+        return False
+    res = subprocess.run(
+        ["git", "check-ignore", "-q", str(rel)],
+        cwd=ROOT,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    return res.returncode == 0
+
+
 def check_links(errors: list[str]) -> None:
     link_re = re.compile(r"\[[^\]]+\]\(([^)#]+)(?:#[^)]+)?\)")
     for md in DOC_FILES:
@@ -40,6 +58,8 @@ def check_links(errors: list[str]) -> None:
             resolved = (md.parent / target).resolve()
             if not resolved.exists():
                 errors.append(f"{md.relative_to(ROOT)}: broken relative link -> {target}")
+            elif is_git_ignored(resolved):
+                errors.append(f"{md.relative_to(ROOT)}: relative link targets gitignored path -> {target}")
 
 
 def check_no_external_paths(errors: list[str]) -> None:

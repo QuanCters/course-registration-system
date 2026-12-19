@@ -10,6 +10,7 @@ import type {
   OfferingsResponse,
   ReceiptResponse,
   RegistrationRequest,
+  RegistrationRequestStatusResponse,
   SectionsResponse,
   SemestersResponse,
 } from "@/types/api";
@@ -64,6 +65,7 @@ export interface ApiClient {
   getEnrollmentDetails: (semesterId: number) => Promise<EnrollmentDetailsResponse>;
   requestSection: (body: RegistrationRequest) => Promise<ReceiptResponse>;
   cancelEnrollment: (body: CancelRegistrationRequest) => Promise<void>;
+  getRegistrationRequestStatus: (requestId: string) => Promise<RegistrationRequestStatusResponse>;
 }
 
 function isReceiptShape(value: unknown): value is ReceiptResponse {
@@ -86,9 +88,15 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
   const fetchImpl = options.fetchImpl ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
   const timeoutMs = options.timeoutMs ?? DEFAULT_CLIENT_TIMEOUT_MS;
 
-  async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  async function request<T>(
+    path: string,
+    init: RequestInit = {},
+    requestOptions?: { validateOk?: (value: unknown) => boolean },
+  ): Promise<T> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const method = (init.method ?? "GET").toUpperCase();
+    const isMutation = method !== "GET" && method !== "HEAD";
 
     const headers = new Headers(init.headers);
     headers.set("Accept", "application/json");
@@ -98,6 +106,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     }
 
     let res: Response;
+    let rawText = "";
     try {
       res = await fetchImpl(path, {
         ...init,
@@ -105,27 +114,41 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
         credentials: "same-origin",
         signal: controller.signal,
       });
+
+      if (res.status === 204 || res.status === 205) {
+        return undefined as T;
+      }
+
+      rawText = await res.text();
     } catch {
-      clearTimeout(timer);
       throw new ApiClientError(0, "network_uncertain", "Connection interrupted or timed out", {
         isUncertainNetwork: true,
       });
-    }
-    clearTimeout(timer);
-
-    if (res.status === 204 || res.status === 205) {
-      return undefined as T;
+    } finally {
+      clearTimeout(timer);
     }
 
     let parsed: unknown = null;
-    try {
-      const text = await res.text();
-      parsed = text.length > 0 ? JSON.parse(text) : null;
-    } catch {
-      parsed = null;
+    let parseFailed = false;
+    if (rawText.length === 0) {
+      parseFailed = true;
+    } else {
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        parseFailed = true;
+      }
     }
 
     if (res.ok) {
+      if (parseFailed || (requestOptions?.validateOk && !requestOptions.validateOk(parsed))) {
+        throw new ApiClientError(
+          res.status,
+          isMutation ? "network_uncertain" : "invalid_response",
+          "Invalid or incomplete JSON response",
+          { isUncertainNetwork: isMutation },
+        );
+      }
       return parsed as T;
     }
 
@@ -193,15 +216,23 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     getEnrollmentDetails: (semesterId) =>
       request<EnrollmentDetailsResponse>(`/api/v1/enrollments/details?semester_id=${semesterId}`),
     requestSection: (body) =>
-      request<ReceiptResponse>("/api/v1/registrations", {
-        method: "POST",
-        body: JSON.stringify(body),
-      }),
+      request<ReceiptResponse>(
+        "/api/v1/registrations",
+        {
+          method: "POST",
+          body: JSON.stringify(body),
+        },
+        { validateOk: isReceiptShape },
+      ),
     cancelEnrollment: (body) =>
       request<void>("/api/v1/registrations/cancel", {
         method: "POST",
         body: JSON.stringify(body),
       }),
+    getRegistrationRequestStatus: (requestId) =>
+      request<RegistrationRequestStatusResponse>(
+        `/api/v1/registrations/requests/${encodeURIComponent(requestId)}`,
+      ),
   };
 }
 

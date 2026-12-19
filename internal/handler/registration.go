@@ -14,9 +14,10 @@ import (
 )
 
 type requestSectionRequest struct {
-	SectionID  int64  `json:"section_id"`
-	LabID      *int64 `json:"lab_id"`
-	ExistingID *int64 `json:"existing_id"`
+	SectionID  int64   `json:"section_id"`
+	LabID      *int64  `json:"lab_id"`
+	ExistingID *int64  `json:"existing_id"`
+	RequestID  *string `json:"request_id"`
 }
 
 type receiptResponse struct {
@@ -29,7 +30,17 @@ type receiptResponse struct {
 }
 
 type cancelEnrollmentRequest struct {
-	EnrollmentID int64 `json:"enrollment_id"`
+	EnrollmentID int64   `json:"enrollment_id"`
+	RequestID    *string `json:"request_id"`
+}
+
+type registrationRequestStatusResponse struct {
+	RequestID  string           `json:"request_id"`
+	Found      bool             `json:"found"`
+	Operation  string           `json:"operation,omitempty"`
+	Status     string           `json:"status,omitempty"`
+	HTTPStatus int16            `json:"http_status,omitempty"`
+	Receipt    *receiptResponse `json:"receipt,omitempty"`
 }
 
 type myEnrollmentsResponse struct {
@@ -135,6 +146,7 @@ func (h *RegistrationHandler) RequestSection(c *gin.Context) {
 		SectionID:  entity.SectionID(req.SectionID),
 		LabID:      convertPtr[int64, entity.LabID](req.LabID),
 		ExistingID: convertPtr[int64, entity.EnrollmentID](req.ExistingID),
+		RequestID:  req.RequestID,
 	})
 	if err != nil {
 		httpx.WriteError(c, err)
@@ -160,12 +172,42 @@ func (h *RegistrationHandler) CancelEnrollment(c *gin.Context) {
 		return
 	}
 
-	if err := h.svc.CancelEnrollment(c.Request.Context(), digest, entity.EnrollmentID(req.EnrollmentID)); err != nil {
+	if err := h.svc.CancelEnrollment(c.Request.Context(), digest, entity.CancelEnrollmentInput{
+		EnrollmentID: entity.EnrollmentID(req.EnrollmentID),
+		RequestID:    req.RequestID,
+	}); err != nil {
 		httpx.WriteError(c, err)
 		return
 	}
 
 	c.Status(http.StatusNoContent)
+}
+
+// GetRegistrationRequestStatus handles GET /api/v1/registrations/requests/:requestId.
+func (h *RegistrationHandler) GetRegistrationRequestStatus(c *gin.Context) {
+	digest, ok := requireSessionDigest(c)
+	if !ok {
+		return
+	}
+
+	status, err := h.svc.GetRegistrationRequestStatus(c.Request.Context(), digest, c.Param("requestId"))
+	if err != nil {
+		httpx.WriteError(c, err)
+		return
+	}
+
+	resp := registrationRequestStatusResponse{
+		RequestID:  status.RequestID,
+		Found:      status.Found,
+		Operation:  status.Operation,
+		Status:     status.Status,
+		HTTPStatus: status.HTTPStatus,
+	}
+	if status.Receipt != nil {
+		r := toReceiptResponse(*status.Receipt)
+		resp.Receipt = &r
+	}
+	c.JSON(http.StatusOK, resp)
 }
 
 // ListMyEnrollments handles GET /api/v1/enrollments.

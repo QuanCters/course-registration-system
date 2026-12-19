@@ -68,8 +68,8 @@ func TestAPIContractMatchesMigrations(t *testing.T) {
 	contract := parseAPIContract(t, contractPath)
 
 	procs := queryAPIProcs(ctx, t, ownerPool)
-	if len(procs) != 17 {
-		t.Fatalf("api.* function count = %d, want 17", len(procs))
+	if len(procs) != 18 {
+		t.Fatalf("api.* function count = %d, want 18", len(procs))
 	}
 
 	for name, proc := range procs {
@@ -118,13 +118,18 @@ func TestAPIContractMatchesMigrations(t *testing.T) {
 		},
 		"request_section": {
 			name:       "request_section",
-			args:       "p_digest bytea, p_section bigint, p_lab bigint, p_existing bigint",
+			args:       "p_digest bytea, p_section bigint, p_lab bigint, p_existing bigint, p_request_id uuid",
 			returnType: "TABLE(turn_no bigint, accepted boolean, result_code text, detail text, enrollment_id bigint, policy_code text)",
 		},
 		"cancel_enrollment": {
 			name:       "cancel_enrollment",
-			args:       "p_digest bytea, p_enrollment bigint",
+			args:       "p_digest bytea, p_enrollment bigint, p_request_id uuid",
 			returnType: "void",
+		},
+		"registration_request_status": {
+			name:       "registration_request_status",
+			args:       "p_digest bytea, p_request_id uuid",
+			returnType: "TABLE(found boolean, operation text, status text, http_status smallint, result_code text, detail text, turn_no bigint, enrollment_id bigint, policy_code text)",
 		},
 		"my_enrollments": {
 			name:       "my_enrollments",

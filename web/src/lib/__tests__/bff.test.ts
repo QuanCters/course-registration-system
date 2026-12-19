@@ -187,9 +187,37 @@ describe("BFF allowlist and traversal protection", () => {
       ok: true,
       upstreamPath: "/api/v1/registrations/cancel",
     });
+    expect(
+      resolveUpstreamTarget(
+        "GET",
+        ["registrations", "requests", "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE"],
+        new URLSearchParams("ignored=1"),
+      ),
+    ).toEqual({
+      ok: true,
+      upstreamPath: "/api/v1/registrations/requests/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    });
   });
 
   it("rejects non-positive ids, disallowed routes, traversal, and wrong methods", () => {
+    expect(
+      resolveUpstreamTarget("GET", ["registrations", "requests", "not-a-uuid"], new URLSearchParams()),
+    ).toMatchObject({
+      ok: false,
+      status: 400,
+      code: "invalid_request",
+    });
+    expect(
+      resolveUpstreamTarget(
+        "POST",
+        ["registrations", "requests", "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"],
+        new URLSearchParams(),
+      ),
+    ).toMatchObject({
+      ok: false,
+      status: 405,
+      code: "method_not_allowed",
+    });
     expect(resolveUpstreamTarget("GET", ["semesters", "0", "offerings"], new URLSearchParams())).toMatchObject({
       ok: false,
       status: 400,

@@ -220,4 +220,93 @@ test.describe("Milestone 1 Student Registration E2E", () => {
     await page.unroute("**/api/v1/registrations");
     await cancelAllActiveEnrollments(page);
   });
+
+  test("window opening while waiting on page unlocks register button without F5", async ({ page }) => {
+    await loginAs(page, "sv01", "Student@12345");
+    await cancelAllActiveEnrollments(page);
+
+    let semestersIntercepted = false;
+    await page.route("**/api/v1/semesters", async (route) => {
+      if (!semestersIntercepted) {
+        semestersIntercepted = true;
+        const upstream = await route.fetch();
+        const json = (await upstream.json()) as {
+          items: Array<{
+            active_period: unknown;
+            periods: Array<{ opens_at: string; closes_at: string }>;
+          }>;
+        };
+        const openSoon = new Date(Date.now() + 600).toISOString();
+        const closeLater = new Date(Date.now() + 3_600_000).toISOString();
+        if (json.items.length > 0 && json.items[0].periods.length > 0) {
+          json.items[0].active_period = null;
+          json.items[0].periods[0].opens_at = openSoon;
+          json.items[0].periods[0].closes_at = closeLater;
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify(json),
+        });
+        return;
+      }
+      await route.continue();
+    });
+
+    await page.reload();
+    await page.getByRole("button", { name: /MATH101/ }).click();
+    const submitBtn = optionSubmitButton(page, "Lớp chính L02");
+    await expect(submitBtn).toBeDisabled();
+
+    // Without reload, boundary timer invalidates semesters and enables button
+    await expect(submitBtn).toBeEnabled({ timeout: 5_000 });
+    await page.unroute("**/api/v1/semesters");
+    await submitBtn.click();
+    await expect(page.getByText(/Đăng ký thành công/)).toBeVisible();
+    await cancelAllActiveEnrollments(page);
+  });
+
+  test("recovery waits until request_id result is confirmed before showing synced", async ({ page }) => {
+    await loginAs(page, "sv01", "Student@12345");
+    await cancelAllActiveEnrollments(page);
+
+    let postCount = 0;
+    let statusCalls = 0;
+    await page.route("**/api/v1/registrations", async (route) => {
+      if (route.request().method() === "POST") {
+        postCount += 1;
+        await route.fetch();
+        await route.abort("timedout");
+        return;
+      }
+      await route.continue();
+    });
+    await page.route("**/api/v1/registrations/requests/*", async (route) => {
+      statusCalls += 1;
+      if (statusCalls === 1) {
+        const reqId = route.request().url().split("/").pop() ?? "";
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ request_id: reqId, found: false }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+
+    await page.getByRole("button", { name: /MATH101/ }).click();
+    await expect(sectionPicker(page).getByTestId("selected-offering-heading")).toContainText("MATH101");
+    await optionSubmitButton(page, "Lớp chính L02").click();
+
+    await expect(page.getByText("Đã đồng bộ trạng thái mới nhất từ database")).toBeVisible();
+    expect(postCount).toBe(1);
+    expect(statusCalls).toBeGreaterThanOrEqual(2);
+    await expect(page.getByText(/Đăng ký thành công/)).toBeVisible();
+    await expect(activeEnrollmentRows(page).filter({ hasText: "MATH101" }).first()).toBeVisible();
+
+    await page.unroute("**/api/v1/registrations/requests/*");
+    await page.unroute("**/api/v1/registrations");
+    await cancelAllActiveEnrollments(page);
+  });
 });

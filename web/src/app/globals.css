@@ -2,12 +2,22 @@
 
 :root {
   color-scheme: light;
+  --background: #f6f8fb;
+  --foreground: #0f172a;
+  --color-main: #032b91;
+  --color-main-hover: #03257d;
+  --color-secondary: #357da7;
+  --panel-border: #dbe6ff;
+  --panel-bg: #ecf2fb;
+  --card-border: #e5e9f0;
 }
 
 body {
-  background-color: #f8fafc;
-  color: #0f172a;
+  min-height: 100dvh;
+  background-color: var(--background);
+  color: var(--foreground);
   font-family:
+    "Open Sans",
     ui-sans-serif,
     system-ui,
     -apple-system,

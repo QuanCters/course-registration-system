@@ -1,16 +1,16 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
+import { AppFooter } from "@/components/layout/app-footer";
 import { AppHeader } from "@/components/layout/app-header";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Select } from "@/components/ui/select";
 import { EnrollmentList } from "@/features/enrollments/enrollment-list";
 import { OfferingList } from "@/features/offerings/offering-list";
 import { SectionPicker } from "@/features/offerings/section-picker";
 import { ReceiptBanner } from "@/features/registration/receipt-banner";
+import { RegistrationPeriodCard } from "@/features/registration/registration-period-card";
 import { SyncRecoveryBanner } from "@/features/registration/sync-recovery-banner";
 import { ApiClientError, type ApiClient } from "@/lib/api/client";
 import { useTranslation } from "@/lib/i18n";
@@ -27,11 +27,16 @@ import {
 import { useRegistrationUIStore } from "@/stores/registration-ui-store";
 
 const OFFERINGS_PAGE_SIZE = 20;
+const SEARCH_DEBOUNCE_MS = 300;
 
 export function RegistrationWorkspace({
   client: clientOverride,
+  searchDebounceMs = SEARCH_DEBOUNCE_MS,
+  recoveryPollDelaysMs,
 }: {
   client?: ApiClient;
+  searchDebounceMs?: number;
+  recoveryPollDelaysMs?: number[];
 }): React.JSX.Element {
   const { t, translateError } = useTranslation();
   const router = useRouter();
@@ -44,13 +49,18 @@ export function RegistrationWorkspace({
   const initialPage = Number.isInteger(rawPage) && rawPage > 0 ? rawPage : 1;
 
   const [searchQuery, setSearchQuery] = useState(initialQuery);
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState(initialQuery);
   const [page, setPage] = useState(initialPage);
+  const searchMountRef = useRef(true);
 
   const selectedSemesterId = useRegistrationUIStore((s) => s.selectedSemesterId);
   const selectedOfferingId = useRegistrationUIStore((s) => s.selectedOfferingId);
   const lastReceipt = useRegistrationUIStore((s) => s.lastReceipt);
   const lastError = useRegistrationUIStore((s) => s.lastError);
   const syncRecoveryStatus = useRegistrationUIStore((s) => s.syncRecoveryStatus);
+  const syncRecoveryMessage = useRegistrationUIStore((s) => s.syncRecoveryMessage);
+  const lastUncertainRequestId = useRegistrationUIStore((s) => s.lastUncertainRequestId);
+  const lastUncertainOfferingId = useRegistrationUIStore((s) => s.lastUncertainOfferingId);
   const setSelectedSemesterId = useRegistrationUIStore((s) => s.setSelectedSemesterId);
   const setSelectedOfferingId = useRegistrationUIStore((s) => s.setSelectedOfferingId);
 
@@ -70,7 +80,7 @@ export function RegistrationWorkspace({
 
   const offeringsQuery = useOfferingsQuery(
     effectiveSemesterId,
-    searchQuery,
+    debouncedSearchQuery,
     page,
     OFFERINGS_PAGE_SIZE,
     clientOverride,
@@ -86,11 +96,13 @@ export function RegistrationWorkspace({
     effectiveSemesterId,
     selectedOfferingId,
     clientOverride,
+    recoveryPollDelaysMs,
   );
   const cancelMutation = useCancelEnrollmentMutation(
     effectiveSemesterId,
     selectedOfferingId,
     clientOverride,
+    recoveryPollDelaysMs,
   );
 
   const activePeriod = activeSemester?.active_period ?? null;
@@ -98,6 +110,30 @@ export function RegistrationWorkspace({
     () => enrollmentsQuery.data?.items ?? [],
     [enrollmentsQuery.data],
   );
+  const selectedOfferingMeta = useMemo(() => {
+    if (selectedOfferingId === null) {
+      return null;
+    }
+    const fromOfferings = (offeringsQuery.data?.items ?? []).find(
+      (item) => item.offering_id === selectedOfferingId,
+    );
+    if (fromOfferings) {
+      return {
+        courseCode: fromOfferings.course_code,
+        courseName: fromOfferings.course_name,
+      };
+    }
+    const fromEnrollments = enrollments.find(
+      (item) => item.offering_id === selectedOfferingId,
+    );
+    if (fromEnrollments) {
+      return {
+        courseCode: fromEnrollments.course_code,
+        courseName: fromEnrollments.course_name,
+      };
+    }
+    return null;
+  }, [selectedOfferingId, offeringsQuery.data, enrollments]);
   const activeEnrollmentForSelectedOffering = useMemo(() => {
     if (selectedOfferingId === null) {
       return null;
@@ -112,32 +148,53 @@ export function RegistrationWorkspace({
   const totalOfferings = offeringsQuery.data?.total ?? 0;
   const totalPages = totalOfferings > 0 ? Math.ceil(totalOfferings / OFFERINGS_PAGE_SIZE) : 1;
 
-  function syncUrlParams(nextQ: string, nextPage: number): void {
-    const params = new URLSearchParams(searchParams.toString());
-    if (nextQ.trim()) {
-      params.set("q", nextQ.trim());
-    } else {
-      params.delete("q");
+  const syncUrlParams = useCallback(
+    (nextQ: string, nextPage: number): void => {
+      const params = new URLSearchParams(searchParams.toString());
+      if (nextQ.trim()) {
+        params.set("q", nextQ.trim());
+      } else {
+        params.delete("q");
+      }
+      if (nextPage > 1) {
+        params.set("page", String(nextPage));
+      } else {
+        params.delete("page");
+      }
+      const qs = params.toString();
+      router.replace(qs ? `${pathname}?${qs}` : pathname);
+    },
+    [pathname, router, searchParams],
+  );
+
+  useEffect(() => {
+    if (searchMountRef.current) {
+      searchMountRef.current = false;
+      return undefined;
     }
-    if (nextPage > 1) {
-      params.set("page", String(nextPage));
-    } else {
-      params.delete("page");
+    if (searchDebounceMs <= 0) {
+      setDebouncedSearchQuery(searchQuery);
+      syncUrlParams(searchQuery, 1);
+      return undefined;
     }
-    const qs = params.toString();
-    router.replace(qs ? `${pathname}?${qs}` : pathname);
-  }
+    const timer = window.setTimeout(() => {
+      setDebouncedSearchQuery(searchQuery);
+      syncUrlParams(searchQuery, 1);
+    }, searchDebounceMs);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery, searchDebounceMs, syncUrlParams]);
 
   function handleSearchChange(nextQ: string): void {
     setSearchQuery(nextQ);
     setPage(1);
-    syncUrlParams(nextQ, 1);
+    setSelectedOfferingId(null);
   }
 
   function handlePageChange(nextPage: number): void {
     const clamped = Math.max(1, Math.min(totalPages, nextPage));
     setPage(clamped);
-    syncUrlParams(searchQuery, clamped);
+    setSelectedOfferingId(null);
+    syncUrlParams(debouncedSearchQuery, clamped);
   }
 
   const isBusy = requestMutation.isPending || cancelMutation.isPending;
@@ -157,10 +214,10 @@ export function RegistrationWorkspace({
       : null;
 
   return (
-    <div className="min-h-screen bg-slate-50">
+    <div className="flex min-h-screen flex-col bg-[#f6f8fb]">
       <AppHeader me={meQuery.data ?? null} client={clientOverride} />
 
-      <main className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-6">
+      <main className="mx-auto w-full max-w-7xl flex-1 space-y-5 px-4 py-6 sm:px-6">
         {bootstrapError && (
           <div
             role="alert"
@@ -189,57 +246,27 @@ export function RegistrationWorkspace({
           </div>
         )}
 
-        <section className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="text-sm font-medium text-slate-700">
-              {t("registration.semesterLabel")}:
-            </span>
-            {activeSemester && (
-              <Select
-                ariaLabel={t("registration.semesterLabel")}
-                value={String(activeSemester.semester_id)}
-                onValueChange={(next) => setSelectedSemesterId(Number(next))}
-                options={(semestersQuery.data?.items ?? []).map((sem) => ({
-                  value: String(sem.semester_id),
-                  label: sem.code,
-                }))}
-              />
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {activePeriod ? (
-              <>
-                <Badge tone="info">{t(`registration.periodPhase.${activePeriod.phase}`)}</Badge>
-                <Badge tone={activePeriod.can_register ? "success" : "neutral"}>
-                  {t("registration.permissions.register")}:{" "}
-                  {activePeriod.can_register
-                    ? t("registration.permissions.allowed")
-                    : t("registration.permissions.blocked")}
-                </Badge>
-                <Badge tone={activePeriod.can_switch ? "success" : "neutral"}>
-                  {t("registration.permissions.switch")}:{" "}
-                  {activePeriod.can_switch
-                    ? t("registration.permissions.allowed")
-                    : t("registration.permissions.blocked")}
-                </Badge>
-                <Badge tone={activePeriod.can_cancel ? "success" : "neutral"}>
-                  {t("registration.permissions.cancel")}:{" "}
-                  {activePeriod.can_cancel
-                    ? t("registration.permissions.allowed")
-                    : t("registration.permissions.blocked")}
-                </Badge>
-              </>
-            ) : (
-              <Badge tone="warning">{t("registration.noActivePeriod")}</Badge>
-            )}
-          </div>
-        </section>
+        <RegistrationPeriodCard
+          semesters={semestersQuery.data?.items ?? []}
+          activeSemester={activeSemester}
+          activePeriod={activePeriod}
+          onSelectSemester={(semesterId) => setSelectedSemesterId(semesterId)}
+        />
 
         <SyncRecoveryBanner
           status={syncRecoveryStatus}
+          message={syncRecoveryMessage}
           onManualResync={() => {
-            void resyncRegistrationState(queryClient, effectiveSemesterId, selectedOfferingId);
+            void resyncRegistrationState(
+              queryClient,
+              effectiveSemesterId,
+              lastUncertainOfferingId ?? selectedOfferingId,
+              {
+                client: clientOverride,
+                requestId: lastUncertainRequestId,
+                requireConfirmation: false,
+              },
+            );
           }}
         />
 
@@ -268,6 +295,7 @@ export function RegistrationWorkspace({
           <div className="space-y-5 lg:col-span-7">
             <SectionPicker
               selectedOfferingId={selectedOfferingId}
+              selectedOffering={selectedOfferingMeta}
               sections={sectionsQuery.data?.items ?? []}
               activeEnrollment={activeEnrollmentForSelectedOffering}
               activePeriod={activePeriod}
@@ -301,13 +329,14 @@ export function RegistrationWorkspace({
               }}
               syncRecoveryStatus={syncRecoveryStatus}
               onSelectOffering={(offeringId) => setSelectedOfferingId(offeringId)}
-              onCancelEnrollment={(enrollmentId) => {
-                cancelMutation.mutate({ enrollment_id: enrollmentId });
+              onCancelEnrollment={({ enrollmentId, offeringId }) => {
+                cancelMutation.mutate({ enrollmentId, offeringId });
               }}
             />
           </div>
         </div>
       </main>
+      <AppFooter />
     </div>
   );
 }
