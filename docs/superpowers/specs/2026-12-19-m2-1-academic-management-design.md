@@ -1,7 +1,7 @@
 # Thiết kế M2.1 — Quản lý khoa, ngành, chuyên ngành, khóa tuyển sinh, sinh viên, giảng viên
 
 **Ngày:** 2026-12-19
-**Trạng thái:** Bản hoàn chỉnh (đã qua rà soát builder check) — chờ phê duyệt trước khi lập kế hoạch triển khai
+**Trạng thái:** Chờ duyệt spec và plan (đã cập nhật theo review `baad948`)
 **Phạm vi mốc:** M2.1 trong [roadmap-dang-ky-hoc-phan.md](../../roadmap-dang-ky-hoc-phan.md#L48) — bàn giao trọn luồng PostgreSQL (`00011`), Go API, Next.js BFF và giao diện quản trị.
 
 ---
@@ -49,11 +49,15 @@ M2.1 giải quyết trọn luồng quản trị thường ngày cho 6 danh mục
 
 ## 3. Ràng buộc kỹ thuật
 
-- **Migration bất biến**: giữ nguyên `00001`–`00010`; mọi thay đổi DB nằm trong migration mới `db/migrations/00011_academic_management.sql` tạo qua `make migrate-create`, có `-- +goose Down` hoàn nguyên sạch (đã kiểm chứng bằng `make db-test-roundtrip`).
-- **Quy tắc `sqlc` + `DBTX`**: khai báo `00_api_contract.sql` chỉ để sinh code (`sqlc`), tuyệt đối không chạy lên PostgreSQL thật. Các hàm ghi trả `bigint`/`void` đi qua `database.Querier` (`db/queries/academic.sql`); các hàm đọc `RETURNS TABLE(...)` gọi qua `database.DBTX` trong `internal/dao/academic_dao.go`. Cập nhật `TestAPIContractMatchesMigrations` để khớp đúng tổng số hàm `api.*` (`18 + 19 = 37`, vì `api.me` được thay thế tại chỗ chứ không tạo hàm mới).
+- **Migration bất biến**: giữ nguyên `00001`–`00010`; mọi thay đổi DB nằm trong migration mới `db/migrations/00011_academic_management.sql` tạo qua `make migrate-create`, có `-- +goose Down` hoàn nguyên sạch (cần kiểm chứng bằng `make db-test-roundtrip` khi triển khai `00011`).
+- **Quy tắc quyền 2 pool (`reg_auth` vs `reg_app` vs `PUBLIC`)**:
+  - `PUBLIC`: `0` quyền `EXECUTE` trên toàn bộ hàm `api.*` và `audit.record_academic_change`.
+  - `reg_auth`: giữ nguyên đúng 2 hàm `api.login_material` và `api.open_session` (bị từ chối `42501` với `api.me` và cả 19 hàm học vụ mới).
+  - `reg_app`: giữ nguyên 16 hàm cũ (gồm `api.me` được thay thế tại chỗ) và chỉ cấp thêm `EXECUTE` cho đúng **19 hàm học vụ mới** (tổng `35` hàm; bị từ chối `42501` với 2 hàm đăng nhập). Không cấp quyền truy cập bảng trực tiếp cho hai role runtime.
+- **Quy tắc `sqlc` + `DBTX`**: khai báo `00_api_contract.sql` chỉ để sinh code (`sqlc`), tuyệt đối không chạy lên PostgreSQL thật. 12 hàm ghi trả `bigint`/`void` đi qua `database.Querier` (`db/queries/academic.sql`, nâng tổng `sqlc` contract từ `9` lên `21`); 7 hàm đọc `RETURNS TABLE(...)` gọi qua `database.DBTX` trong `internal/dao/academic_dao.go` (nâng tổng DBTX từ `9` lên `16`). Cập nhật `TestAPIContractMatchesMigrations` khớp đủ `37` hàm `api.*` (`18 + 19 = 37`, vì `api.me` thay thế tại chỗ).
 - **Chặn retry trên thao tác ghi**: `httpx.RetryOnSerializationConflict` (`40001`, tối đa 3 lượt) chỉ áp dụng cho 7 hàm đọc; **tuyệt đối không** retry 12 hàm ghi học vụ hoặc `request_section`/`cancel_enrollment`.
 - **An toàn JSON & proxy**: mọi body JSON đi qua `httpx.DecodeStrictJSON` (giới hạn `8192` bytes, `DisallowUnknownFields`, một JSON object duy nhất). Không dùng `Bind*`/`ShouldBindJSON`. Không truyền `*gin.Context` xuống dưới handler.
-- **Bảo mật BFF**: `web/src/lib/api/bff-allowlist.ts` giữ nguyên 9 route sinh viên và bổ sung tường minh đúng 13 pattern `(method, path)` cho `/api/v1/admin/academic/*` kèm kiểm tra số nguyên dương (`POSITIVE_INT_PATTERN`) và lọc chặt query params. Mọi kiểm tra quyền thật sự vẫn do PostgreSQL `iam.require_actor` thực thi.
+- **Bảo mật BFF**: `web/src/lib/api/bff-allowlist.ts` giữ nguyên 9 mẫu đường dẫn sinh viên (`9` cặp `(method, path)`) và bổ sung tường minh **13 mẫu đường dẫn** cho `/api/v1/admin/academic/*` tương ứng **19 cặp `(method, path)`** (`7 GET`, `6 POST`, `6 PUT`) — tổng **22 mẫu đường dẫn / 28 cặp `(method, path)`**. Mọi ID số nguyên dương được kiểm tra bằng `POSITIVE_INT_PATTERN`. Query param ngoài danh sách cho phép trên `GET` bị **loại bỏ trước khi chuyển tiếp** (khớp hành vi `buildFilteredQuery` hiện có), còn trường JSON lạ trong body tiếp tục trả `400`. Mọi kiểm tra quyền thật sự vẫn do PostgreSQL `iam.require_actor` thực thi.
 - **Không phụ thuộc tài nguyên mạng ngoài**: tiếp tục dùng CSS font stack `"Open Sans"` sẵn có trong `web/src/app/globals.css`, không thêm `next/font/google`.
 
 ## 4. Các phương án đã cân nhắc (Approaches)
@@ -84,6 +88,7 @@ M2.1 giải quyết trọn luồng quản trị thường ngày cho 6 danh mục
   - `students_code_normalized` on `academic.students (lower(btrim(student_code)))`
   - `lecturers_code_normalized` on `academic.lecturers (lower(btrim(lecturer_code)))`
 - Bổ sung index hỗ trợ lọc danh sách nếu cần (tối ưu khi bảng lớn): `specializations(major_id, is_active)`, `students(is_active, id)`, `lecturers(is_active, id)`, `majors(is_active, id)`, `faculties(is_active, id)`, `cohorts(is_active, id)` *(mặc định builder chọn bộ index gọn nhất phù hợp query plan)*.
+- **Kiểm tra dữ liệu cũ trước khi tạo 6 index chuẩn hóa:** dữ liệu hợp lệ ở `00010` có thể chứa hai mã chỉ khác hoa/thường hoặc khoảng trắng và gây lỗi `23505` khi tạo unique index. Quy trình nâng cấp (`docs/runbook.md`) phải chạy truy vấn phát hiện trùng theo `lower(btrim(<code>))` (riêng `specializations` nhóm thêm `major_id`) và xuất ID trùng để cán bộ xử lý thủ công — không tự gộp hồ sơ.
 
 #### B. Phân quyền RBAC mới
 - Thêm 2 quyền vào `iam.permissions`:
@@ -152,10 +157,10 @@ Lỗi còn lại:
   - Lỗi `P1025` tự động được `api.cancel_enrollment` (từ `00010`) lưu vào `audit.client_request_outcomes` với `status = 'rejected'`, `http_status = 409`, `result_code = 'P1025'` khi có `request_id`.
 - **Không sửa** `registration.cancel_underfilled_section`: trường hủy lớp thiếu sĩ số vẫn giải phóng chỗ bình thường kể cả khi sinh viên đã ngừng hoạt động.
 - **Không sửa** `iam.users.is_active` hay `iam.bump_auth_version`: tài khoản đăng nhập độc lập với `academic.students.is_active` (sinh viên ngừng học vẫn xem được lịch sử nếu tài khoản chưa khóa).
-- **Cập nhật `api.me(bytea)` trong `00011`**: `DROP FUNCTION api.me(bytea);` rồi tạo lại bổ sung cột cuối `student_is_active boolean` (`st.is_active`, `NULL` khi `u.student_id IS NULL`), giữ nguyên `SECURITY DEFINER`, `search_path = pg_catalog, pg_temp`, `REVOKE ... FROM PUBLIC`, `GRANT ... TO reg_app`. *(Không cần sửa `auth_version` vì `api.me` đọc trực tiếp từ `academic.students`.)*
-- `-- +goose Down` trong `00011` khôi phục nguyên văn `registration.decide_section`, `registration.cancel_enrollment` từ `00004` và `api.me(bytea)` từ `00007`.
+- **Cập nhật `api.me(bytea)` trong `00011`**: `DROP FUNCTION api.me(bytea);` rồi tạo lại bổ sung cột cuối `student_is_active boolean` (`st.is_active`, `NULL` khi `u.student_id IS NULL`), giữ nguyên `SECURITY DEFINER`, `search_path = pg_catalog, pg_temp`, `REVOKE ... FROM PUBLIC`, `GRANT ... TO reg_app` (giữ `reg_auth` không có quyền gọi). *(Không cần sửa `auth_version` vì `api.me` đọc trực tiếp từ `academic.students`.)*
+- **Hoàn tác (`-- +goose Down`) và phục hồi dữ liệu**: `Down` xóa liên kết `iam.role_permissions` của `'academic.read'`/`'academic.manage'` trước khi xóa khỏi `iam.permissions`, xóa các hàm/bảng/index/cột mới, rồi khôi phục nguyên văn `registration.decide_section`, `registration.cancel_enrollment` từ `00004` và `api.me(bytea)` từ `00007` (kèm `REVOKE ... FROM PUBLIC`, `GRANT ... TO reg_app`). Lưu ý: `Down` làm mất cột `is_active` và bảng `audit.academic_changes`; chạy lại `Up` sẽ đặt mặc định `is_active = true` cho toàn bộ hồ sơ nên môi trường thật bắt buộc sao lưu trước khi nâng cấp/hoàn tác (ghi rõ trong `docs/runbook.md`).
 
-#### F. Thứ tự khóa chống deadlock khi ghi `academic.*`
+#### F. Thứ tự khóa chống deadlock và thời điểm đọc ở `READ COMMITTED` khi ghi `academic.*`
 Mọi hàm tạo/cập nhật tuân theo thứ tự khóa từ trên xuống, chỉ `FOR SHARE` trên bản ghi cha khi kiểm tra `is_active` và `FOR UPDATE` trên bản ghi đang sửa/tắt:
 1. `academic.faculties`
 2. `academic.majors`
@@ -163,16 +168,18 @@ Mọi hàm tạo/cập nhật tuân theo thứ tự khóa từ trên xuống, ch
 4. `academic.cohorts`
 5. `academic.students` / `academic.lecturers`
 
-Khi tạo mới/cập nhật gán sang bản ghi cha **mới** (hoặc khi bật lại một bản ghi con từ `false` → `true`!):
-- Khóa bản ghi cha `FOR SHARE` và kiểm tra `is_active = true` (nếu `false` → `P1027`; nếu không tồn tại → `P0002`).
+**Quy tắc bắt buộc dưới `READ COMMITTED` (trong hàm ghi `VOLATILE`):**
+- **Tách câu khóa khỏi câu kiểm tra bản ghi con:** khi tắt bản ghi cha (`is_active: true -> false`), phải chạy `SELECT f.* INTO v_old FROM academic.<parent> AS f WHERE f.id = p_id FOR UPDATE OF f;` trước, sau đó mới chạy **một câu SQL `IF EXISTS (...)` riêng biệt** ở statement kế tiếp để kiểm tra con đang `is_active = true` (`P1028`). **Tuyệt đối không** gộp `EXISTS(...)` và `FOR UPDATE` vào cùng một câu lệnh hoặc cùng CTE vì snapshot của câu gộp không thấy bản ghi con do giao dịch giữ `FOR SHARE` vừa commit.
+- Với tạo mới, đổi cha, hoặc kích hoạt lại (`false -> true`): khóa các cha đích `FOR SHARE` theo đúng thứ tự trên và kiểm tra `is_active` ngay trên dòng đã khóa (`P0002` nếu không tồn tại, `P1027` nếu `false`).
+- Với cập nhật: lấy dữ liệu cũ (`v_old`) từ chính dòng đích đã khóa `FOR UPDATE` để so sánh thay đổi và ghi `audit.record_academic_change`.
 - *(Quyết định của mình: nếu một bản ghi con đang `is_active = true` đã nằm sẵn dưới cha bị tắt vì dữ liệu cũ/thủ công thì chỉ kiểm tra `P1027` khi tạo mới, đổi cha, hoặc kích hoạt lại từ `false` → `true`; cho phép sửa tên/mã an toàn. Với `specializations`, `major_id` cố định sau khi tạo nên khi sửa chỉ khóa `majors FOR SHARE` nếu kích hoạt lại từ `false` → `true`.)*
-- Khi cập nhật một bản ghi từ `is_active = true` → `false`: khóa chính bản ghi đó `FOR UPDATE`, kiểm tra không tồn tại bản ghi con nào `is_active = true` (nếu có → `P1028`).
-  - `faculty`: kiểm tra `majors` và `lecturers`.
-  - `major`: kiểm tra `specializations` và `students`.
-  - `specialization`: kiểm tra `students`.
-  - `cohort`: kiểm tra `students`.
+- Khi cập nhật một bản ghi từ `is_active = true` → `false`, câu kiểm tra con riêng biệt áp dụng cho:
+  - `faculty`: `majors` và `lecturers`.
+  - `major`: `specializations` và `students`.
+  - `specialization`: `students`.
+  - `cohort`: `students`.
   - `student` / `lecturer`: không có bản ghi con chặn (sinh viên vẫn có thể ngừng sử dụng khi đang có đăng ký cũ).
-- Vì thao tác đồng thời tạo con (`FOR SHARE` trên cha) xung đột với tắt cha (`FOR UPDATE` trên cha), race condition bị loại bỏ hoàn toàn. Và vì luồng đăng ký chỉ khóa `academic.students` (không bao giờ khóa `faculties`/`majors`/`specializations`/`cohorts`), không có chu trình deadlock giữa quản trị học vụ và đăng ký nóng.
+- Khi tuân thủ đầy đủ cả thứ tự khóa lẫn quy tắc tách 2 câu lệnh ở trên, `FOR SHARE` (tạo/bật lại/đổi cha) xung đột với `FOR UPDATE` (tắt cha) sẽ khiến bên sau luôn nhìn thấy trạng thái đã commit của bên trước (`P1028` nếu con thắng trước, `P1027` nếu cha tắt trước). Và vì luồng đăng ký chỉ khóa `academic.students` (không bao giờ khóa `faculties`/`majors`/`specializations`/`cohorts`), không có chu trình deadlock giữa quản trị học vụ và đăng ký nóng.
 
 #### G. 19 hàm `api.*` (`SECURITY DEFINER`, `search_path = pg_catalog, pg_temp`, `REVOKE ... FROM PUBLIC`, `GRANT ... TO reg_app`)
 
@@ -193,9 +200,11 @@ Khi tạo mới/cập nhật gán sang bản ghi cha **mới** (hoặc khi bật
    → `(id, entity_type, entity_id, entity_code, entity_name, action, actor_user_id, actor_username, old_data jsonb, new_data jsonb, old_labels jsonb, new_labels jsonb, changed_at timestamptz, total_count)`
 
 *Quy ước đọc:*
-- `p_query` cắt khoảng trắng và escape `\`, `%`, `_` cho `ILIKE` giống `api.offerings`; `p_limit` kẹp `[1, 100]` (mặc định `20`), `p_offset >= 0`; đếm bản ghi con và join `iam.users` thực hiện trong `LEFT JOIN paged p ON true` sau `LIMIT`/`OFFSET` (giống mẫu `00009`). Khi trang rỗng vẫn trả dòng tổng `total_count` với `id IS NULL` để Go trả `{"items":[],"page":...,"page_size":...,"total":...}`.
+- Kiểu cột chuẩn: `bigint` cho các cột ID và `active_*_count`/`total_count` (`count(*)`), `smallint` cho `admission_year`, `timestamptz` cho `changed_at`, `boolean` cho `is_active`/`has_account`/`linked_user_is_active`, `text` cho mã/tên/`actor_username`, `jsonb` cho `old_data`/`new_data`/`old_labels`/`new_labels`.
+- Thứ tự phân trang ổn định (có `id` làm khóa phụ): `faculties`/`majors`/`specializations`/`cohorts` sắp xếp `code ASC, id ASC`; `students` theo `student_code ASC, id ASC`; `lecturers` theo `lecturer_code ASC, id ASC`; `academic_audit_logs` theo `id DESC` (mới nhất trước).
+- `p_query` cắt khoảng trắng và escape `\`, `%`, `_` cho `ILIKE` giống `api.offerings`; `p_limit` kẹp `[1, 100]` (mặc định `20`), `p_offset >= 0`; đếm bản ghi con và join `iam.users` thực hiện trong `LEFT JOIN paged p ON true` sau `LIMIT`/`OFFSET` (giống mẫu `00009`). Khi trang rỗng, các cột thuộc dòng dữ liệu đều có thể `NULL` (trừ `total_count`): DAO phải scan bằng con trỏ/nullable, bỏ qua dòng có `id IS NULL`, và trả `{"items":[],"page":...,"page_size":...,"total":...}`.
 - *(Quyết định của mình — `has_account` & `linked_user_is_active`):* vì `iam.users.student_id`/`lecturer_id` là `UNIQUE` không phụ thuộc `iam.users.is_active`, `has_account` phản ánh **mọi** dòng liên kết tồn tại trong `iam.users` (kể cả đã khóa), và `linked_user_is_active` (`boolean`, `NULL` khi chưa liên kết) giúp giao diện phân biệt rõ `Đã liên kết`, `Đã liên kết (đã khóa)` và `Chưa có tài khoản`.
-- *(Quyết định của mình — nhãn hiển thị audit):* `audit.academic_changes` vẫn chỉ lưu ID gốc trong `old_data`/`new_data` để snapshot bất biến, còn `api.academic_audit_logs` (chỉ trên 20 dòng sau phân trang) tự join trả thêm `entity_code`, `entity_name` cùng `old_labels`/`new_labels` (`jsonb` chứa nhãn đọc được của `faculty_id`, `major_id`, `specialization_id`, `cohort_id`, ví dụ `{"major":"KTPM — Kỹ thuật phần mềm"}`) để bảng và ngăn diff hiển thị thân thiện kể cả khi có hơn 100 bản ghi cha. `api.academic_audit_logs` sắp xếp `id DESC` (mới nhất trước), `p_entity_type`/`p_action` sai giá trị cho trước trả `22004`.
+- *(Quyết định của mình — nhãn hiển thị audit):* `audit.academic_changes` chỉ lưu ID gốc trong `old_data`/`new_data` để snapshot bất biến; `api.academic_audit_logs` (chỉ trên 20 dòng sau phân trang) tự join trả thêm `entity_code`, `entity_name` cùng `old_labels`/`new_labels` (`jsonb` chứa nhãn đọc được hiện tại của `faculty_id`, `major_id`, `specialization_id`, `cohort_id`, ví dụ `{"major":"KTPM — Kỹ thuật phần mềm"}`) để bảng và ngăn diff hiển thị thân thiện kể cả khi vượt 100 bản ghi cha. Vì nhãn được giải mã lúc đọc nên UI ghi chú rõ đây là **tên hiện tại** của đơn vị cha/bản ghi. `p_entity_type`/`p_action` sai giá trị cho trước trả `22004`.
 
 **12 hàm ghi (`academic.manage`, `sqlc`-generated, không retry `40001`):**
 8. `api.create_faculty(p_digest bytea, p_code text, p_name text) RETURNS bigint`
@@ -245,38 +254,44 @@ Khi tạo mới/cập nhật gán sang bản ghi cha **mới** (hoặc khi bật
 | `POST /cohorts` | `{"code","admission_year": <int16>}` | `201 {"id": <int64>}` |
 | `PUT /cohorts/:id` | `{"code","admission_year","is_active"}` | `204` |
 | `GET /students` | `cohort_id`, `major_id`, `specialization_id`, `q`, `is_active`, `page`, `page_size` | `200 {"items":[...],"page","page_size","total"}` |
-| `POST /students` | `{"student_code","full_name","cohort_id","major_id","specialization_id"?: <int64\|null>}` | `201 {"id": <int64>}` |
-| `PUT /students/:id` | `{"student_code","full_name","cohort_id","major_id","specialization_id"?: <int64\|null>,"is_active"}` | `204` |
+| `POST /students` | `{"student_code","full_name","cohort_id","major_id","specialization_id"?: <int64\|null>}` *(thiếu hoặc `null` đều là chưa chọn chuyên ngành)* | `201 {"id": <int64>}` |
+| `PUT /students/:id` | `{"student_code","full_name","cohort_id","major_id","specialization_id": <int64\|null>,"is_active"}` *(bắt buộc có key `specialization_id`; thiếu trả `400`, gửi `null` để chủ động xóa)* | `204` |
 | `GET /lecturers` | `faculty_id`, `q`, `is_active`, `page`, `page_size` | `200 {"items":[...],"page","page_size","total"}` |
 | `POST /lecturers` | `{"lecturer_code","full_name","faculty_id"}` | `201 {"id": <int64>}` |
 | `PUT /lecturers/:id` | `{"lecturer_code","full_name","faculty_id","is_active"}` | `204` |
 | `GET /audit-logs` | `entity_type`, `entity_id`, `action`, `page`, `page_size` | `200 {"items":[...],"page","page_size","total"}` |
 
-*Quyết định đã chốt:* dùng `PUT` toàn phần thay vì `PATCH` để loại bỏ sự mơ hồ giữa "bỏ qua trường" và "gửi `specialization_id: null` để xóa chuyên ngành", đồng thời khớp convention `PUT` hiện có của `/api/v1/admin/users/*`. Với `is_active`, dùng `*bool` ở DTO để bắt buộc client gửi tường minh (`nil` → `400`). M2.1 chấp nhận `last-write-wins` cho ghi đồng thời trên `PUT` (chưa thêm cột `version` optimistic locking).
+*Quyết định đã chốt:* dùng `PUT` toàn phần thay vì `PATCH` để loại bỏ sự mơ hồ giữa "bỏ qua trường" và "gửi `specialization_id: null` để xóa chuyên ngành", đồng thời khớp convention `PUT` hiện có của `/api/v1/admin/users/*`. Với `PUT /students/:id`, DTO phải theo dõi sự hiện diện của key `specialization_id` (`json.RawMessage` hoặc kiểu `{Present, Value}`), từ chối `400 invalid_request` khi thiếu trường (không dùng `*int64` thông thường vì Go sẽ đồng nhất thiếu key với `null`); cả hai query `sqlc` dùng `sqlc.narg(specialization_id)::bigint` theo mẫu `db/queries/api.sql`. Với `is_active`, dùng `*bool` ở DTO để bắt buộc client gửi tường minh khi `PUT` (`nil` → `400`), mặc định `true` khi `POST`. M2.1 chấp nhận `last-write-wins` cho ghi đồng thời trên `PUT` (chưa thêm cột `version` optimistic locking).
+
+*Chính sách đổi ngành / khóa khi sinh viên đang giữ lớp (giữ nguyên hành vi hiện có của engine `00002`/`00004`):* đổi `major_id` hoặc `cohort_id` có thể làm thay đổi trần tín chỉ học kỳ `policy.credit_limit(s, t)` (ví dụ sinh viên đang giữ `21/21` đổi sang ngành trần `18` thành `21/18`). Các lớp đã đăng ký **vẫn được giữ nguyên** (không tự hủy chỗ); đăng ký môn mới bị xét lại theo trần mới (`P1009`) và `is_free_elective` mới, còn đổi lớp hợp lệ giữ nguyên cờ `is_free_elective` ban đầu của bản ghi đăng ký.
 
 ---
 
 ### 5.3. Next.js BFF & Giao diện quản trị (`web/`)
 
 #### BFF Allowlist (`web/src/lib/api/bff-allowlist.ts`)
-- Giữ nguyên 9 route sinh viên.
-- Thêm 13 rule tường minh cho `/api/v1/admin/academic/*`:
-  - `GET`/`POST` `admin/academic/faculties` (query: `q`, `is_active`, `page`, `page_size`) & `PUT` `admin/academic/faculties/:id`
-  - `GET`/`POST` `admin/academic/majors` (query: `faculty_id`, `q`, `is_active`, `page`, `page_size`) & `PUT` `admin/academic/majors/:id`
-  - `GET`/`POST` `admin/academic/specializations` (query: `major_id`, `q`, `is_active`, `page`, `page_size`) & `PUT` `admin/academic/specializations/:id`
-  - `GET`/`POST` `admin/academic/cohorts` (query: `q`, `is_active`, `page`, `page_size`) & `PUT` `admin/academic/cohorts/:id`
-  - `GET`/`POST` `admin/academic/students` (query: `cohort_id`, `major_id`, `specialization_id`, `q`, `is_active`, `page`, `page_size`) & `PUT` `admin/academic/students/:id`
-  - `GET`/`POST` `admin/academic/lecturers` (query: `faculty_id`, `q`, `is_active`, `page`, `page_size`) & `PUT` `admin/academic/lecturers/:id`
-  - `GET` `admin/academic/audit-logs` (query: `entity_type`, `entity_id`, `action`, `page`, `page_size`)
-- Giữ nguyên toàn bộ kiểm tra CSRF (`X-CSRF-Protection: 1`, `Origin`/`Referer`, `Sec-Fetch-Site`), giới hạn `8192` bytes, redaction log, timeout và xóa cookie khi upstream `401`.
+- Giữ nguyên 9 mẫu đường dẫn sinh viên (`9` cặp `(method, path)`).
+- Thêm **13 mẫu đường dẫn** tường minh cho `/api/v1/admin/academic/*` tương ứng **19 cặp `(method, path)`** (`7 GET`, `6 POST`, `6 PUT`; tổng **22 mẫu đường dẫn / 28 cặp `(method, path)`**):
+  - `GET`/`POST` `admin/academic/faculties` (query `GET`: `q`, `is_active`, `page`, `page_size`) & `PUT` `admin/academic/faculties/:id`
+  - `GET`/`POST` `admin/academic/majors` (query `GET`: `faculty_id`, `q`, `is_active`, `page`, `page_size`) & `PUT` `admin/academic/majors/:id`
+  - `GET`/`POST` `admin/academic/specializations` (query `GET`: `major_id`, `q`, `is_active`, `page`, `page_size`) & `PUT` `admin/academic/specializations/:id`
+  - `GET`/`POST` `admin/academic/cohorts` (query `GET`: `q`, `is_active`, `page`, `page_size`) & `PUT` `admin/academic/cohorts/:id`
+  - `GET`/`POST` `admin/academic/students` (query `GET`: `cohort_id`, `major_id`, `specialization_id`, `q`, `is_active`, `page`, `page_size`) & `PUT` `admin/academic/students/:id`
+  - `GET`/`POST` `admin/academic/lecturers` (query `GET`: `faculty_id`, `q`, `is_active`, `page`, `page_size`) & `PUT` `admin/academic/lecturers/:id`
+  - `GET` `admin/academic/audit-logs` (query `GET`: `entity_type`, `entity_id`, `action`, `page`, `page_size`)
+- Giữ nguyên toàn bộ kiểm tra CSRF (`X-CSRF-Protection: 1`, `Origin`/`Referer`, `Sec-Fetch-Site`), giới hạn `8192` bytes, redaction log, timeout và xóa cookie khi upstream `401`. Query param ngoài danh sách cho phép trên `GET` bị loại bỏ trước khi chuyển tiếp (chỉ chuyển tiếp bộ lọc trên `GET`); trường JSON lạ trong body tiếp tục trả `400`.
 - Không tự kiểm tra quyền ở BFF proxy — để Go/PostgreSQL trả `403`.
 
 #### Điều hướng & bảo vệ trang SSR
-- Tạo helper SSR đọc `/api/v1/me` (chỉ trả session hợp lệ + `permissions` + `student_id`).
-- `web/src/app/page.tsx` và `web/src/app/(auth)/login/page.tsx`: nếu đã đăng nhập và có `academic.read` nhưng `student_id === null` thì chuyển tới `/admin/academic`; ngược lại chuyển tới `/registration`. `LoginForm` sau khi đăng nhập thành công cũng gọi `/api/v1/me` để chọn đúng đích chuyển hướng.
+- Tạo helper SSR `fetchServerMe` đọc `/api/v1/me` (trả `{ status, me }`).
+- Quy tắc `resolvePostLoginPath(me)` dựa theo **quyền thực tế** (không suy diễn chỉ từ `student_id`):
+  - Vào `/registration` khi `student_id !== null && permissions.includes("enrollment.read")`.
+  - Nếu có `permissions.includes("academic.read")` và thiếu điều kiện vào cổng sinh viên (hoặc `student_id === null`), chuyển tới `/admin/academic`.
+  - Trường hợp có cả hai quyền (`academic.read` và `student_id !== null && enrollment.read`), `home`/`login` mặc định vào `/registration` và `AppHeader` hiển thị nút chuyển nhanh giữa hai cổng.
 - `web/src/app/(admin)/admin/academic/page.tsx`: nếu chưa đăng nhập (`401` hoặc thiếu cookie) → redirect `/login`; nếu không có quyền `academic.read` → redirect `/registration`.
-- **Cổng sinh viên (`/registration`)**: cập nhật `web/src/types/api.ts` bổ sung `student_is_active: boolean | null` trên `ActorProfile`. Khi `me.student_is_active === false`, `RegistrationWorkspace` hiển thị thông báo rõ ràng rằng hồ sơ sinh viên đã ngừng sử dụng nên không thể đăng ký, đổi hoặc hủy học phần mới, đồng thời vô hiệu hóa các nút thao tác ghi ở `SectionPicker` và `EnrollmentList` (server vẫn giữ kiểm tra `P1025`).
-- `AppHeader`: hiển thị link chuyển nhanh giữa `Quản trị học vụ` và `Cổng sinh viên` khi tài khoản vừa có `academic.read` vừa có `student_id` (hoặc link về `/admin/academic` cho cán bộ).
+- **Cổng sinh viên (`/registration`)**: cập nhật `web/src/types/api.ts` bổ sung `student_is_active: boolean | null` trên `MeResponse` (và dùng `client.getMe()` trong `LoginForm`/test). Khi `me.student_is_active === false`, `RegistrationWorkspace` hiển thị thông báo rõ ràng rằng hồ sơ sinh viên đã ngừng sử dụng nên không thể đăng ký, đổi hoặc hủy học phần mới, đồng thời vô hiệu hóa các nút thao tác ghi ở `SectionPicker`, `EnrollmentList` và cả nút xác nhận bên trong hộp thoại hủy (`AlertDialog`) đang mở (server vẫn giữ kiểm tra `P1025`).
+- **Đồng bộ `me.student_is_active` trên tab đang mở**: bật `refetchOnWindowFocus: true` riêng trên `useMeQuery` + nút làm mới thủ công trên banner hồ sơ bị khóa; khi nhận `P1025` từ biên nhận đăng ký/đổi, lỗi hủy hoặc tra cứu lại `request_id`, invalidate `queryKeys.me` (không khóa cứng theo mã lỗi của UUID cũ vì UUID cũ vẫn phát lại `P1025` sau khi hồ sơ đã được bật lại — quyết định khóa luôn dựa theo `me.student_is_active` mới nhất). Không polling hàng loạt và không gọi thêm `GET /me` trước mỗi lần ghi.
+- `AppHeader`: hiển thị link chuyển nhanh tới `Quản trị học vụ` khi có `academic.read`, và tới `Cổng sinh viên` khi có `student_id !== null && permissions.includes("enrollment.read")`.
 
 #### Bố cục giao diện đã chọn (Phương án A — Sidebar trái + Bảng + Ngăn trượt phải)
 - Khung chính dùng `AppHeader` (`#032b91`) + thân trang 2 vùng (`#ecf2fb` sidebar trái + nội dung bảng `#f6f8fb` bên phải) + `AppFooter`.
@@ -289,9 +304,10 @@ Khi tạo mới/cập nhật gán sang bản ghi cha **mới** (hoặc khi bật
   - Nhấn `+ Thêm` mở form tạo mới; nhấn vào một dòng mở ngăn phải giữ nguyên bảng nền nhìn thấy được.
   - Có 2 tab khi sửa: **Thông tin** và **Lịch sử** (lọc `GET /audit-logs?entity_type=...&entity_id=...`).
   - Form chuyên ngành: khi sửa bản ghi đã tồn tại, trường `Ngành` hiển thị ở chế độ chỉ đọc (không cho đổi sau khi tạo).
-  - Form sinh viên: khi đổi `Ngành`, tự xóa `Chuyên ngành` nếu chuyên ngành hiện tại không thuộc ngành mới và hiển thị cảnh báo màu vàng rõ ràng: *việc đổi ngành chỉ áp dụng cho xét tín chỉ tự do ở lượt đăng ký mới, không sửa lịch sử cũ*.
+  - Form sinh viên: khi đổi `Ngành`, tự xóa `Chuyên ngành` nếu chuyên ngành hiện tại không thuộc ngành mới; khi đổi `Ngành` hoặc `Khóa tuyển sinh`, hiển thị cảnh báo màu vàng: *"Đổi ngành hoặc khóa tuyển sinh có thể thay đổi hạn mức tín chỉ học kỳ. Khi đổi ngành, các môn đăng ký mới cũng được xét lại theo quy định tín chỉ tự do. Các lớp đã đăng ký vẫn được giữ nguyên."*
   - Nút bật/tắt `is_active` xác nhận qua `AlertDialog` khi **ngừng sử dụng** (với sinh viên, nhắc rõ sinh viên sẽ không thể đăng ký, đổi hoặc hủy học phần mới); nếu DB trả `P1028`, hiển thị rõ thông báo không thể tắt do còn bản ghi con đang hoạt động.
-  - Mục **Lịch sử thay đổi** ở sidebar hiển thị bảng tổng hợp (`entity_code — entity_name`, thao tác, người sửa, thời điểm) lọc theo loại danh mục và loại thao tác (`Tạo mới`, `Cập nhật`, `Kích hoạt lại`, `Ngừng sử dụng`), có thể mở ngăn phải xem bảng so sánh từng trường `Giá trị cũ → Giá trị mới` dựa trên `old_labels`/`new_labels` đã giải mã từ DB (không lộ ID nội bộ thô hay JSON thô).
+  - Mục **Lịch sử thay đổi** ở sidebar hiển thị bảng tổng hợp (`entity_code — entity_name`, thao tác, người sửa, thời điểm) lọc theo loại danh mục và loại thao tác (`Tạo mới`, `Cập nhật`, `Kích hoạt lại`, `Ngừng sử dụng`), có thể mở ngăn phải xem bảng so sánh từng trường `Giá trị cũ → Giá trị mới` dựa trên `old_labels`/`new_labels` đã giải mã từ DB (không lộ ID nội bộ thô hay JSON thô) kèm ghi chú rõ đây là **tên hiện tại** của bản ghi/đơn vị cha.
+  - Sau mỗi mutation thành công, invalidate cả danh sách chính, `audit-logs`, và các danh sách liên đới (số bản ghi con đang hoạt động của cha, tên cha ở bảng con).
 - **Quản lý trạng thái**: dùng TanStack Query cho toàn bộ dữ liệu server (`academicKeys` tách riêng) và Zustand/URL state tối giản cho UI drawer; không retry với mutation `POST`/`PUT`.
 - **i18n**: tạo namespace mới `academic.json` (song song `web/src/locales/vi/academic.json` và `web/src/locales/en/academic.json`) và bổ sung `P1025`–`P1029` cùng `academic` error message vào `errors.json` cả 2 ngôn ngữ. Đảm bảo từ ngữ tự nhiên cho người dùng cuối, không lộ jargon (`PostgreSQL`, `BFF`, `SQLSTATE`, `JSONB`, `is_active`).
 
@@ -299,17 +315,23 @@ Khi tạo mới/cập nhật gán sang bản ghi cha **mới** (hoặc khi bật
 
 ## 6. Kiểm thử & cập nhật tài liệu
 
-1. **SQL (`db/tests/03_kiem_thu.sql`)**: bổ sung block `$m2_1_academic$` kiểm thử RBAC (`student` bị `42501`, `registrar` và `admin` đều dùng được `academic.read`/`academic.manage`), chuẩn hóa trùng mã (`P1026`), `BR-ACAD-01` (`P1029`), chặn tạo con dưới cha inactive (`P1027`), chặn tắt cha còn con active (`P1028`), `api.update_specialization` không đổi `major_id`, `audit.academic_changes` (create/update/activate/deactivate + bỏ qua no-op + resolved `entity_code`/`old_labels`/`new_labels`), `has_account`/`linked_user_is_active` với tài khoản bị khóa, `api.me` trả `student_is_active` đúng cho sinh viên active/inactive và `NULL` cho staff, và `students.is_active = false` chặn `request_section`/`cancel_enrollment` (`P1025`) nhưng không chặn `cancel_underfilled`. Chạy `make db-test-reset && make db-test-roundtrip && make test-sql`.
+1. **SQL (`db/tests/03_kiem_thu.sql`)**:
+   - Cập nhật block `$domains$` đầu file từ `18` hàm lên `37` hàm, bổ sung `'audit.academic_changes'` (37 bảng) và cập nhật notice `37 bảng, 37 hàm API`.
+   - Bổ sung block `$m2_1_academic$` (trước `ROLLBACK` cuối file) kiểm thử RBAC (`student` bị `42501`, `registrar` và `admin` đều dùng được `academic.read`/`academic.manage`), chuẩn hóa trùng mã (`P1026`), `LIKE` literal `%`/`_`/`\`, `BR-ACAD-01` (`P1029`), chặn tạo con/bật lại dưới cha inactive (`P1027`), chặn tắt cha còn con active (`P1028`), `api.update_specialization` không đổi `major_id`, `audit.academic_changes` (create/update/activate/deactivate + bỏ qua no-op + resolved `entity_code`/`old_labels`/`new_labels` cập nhật theo tên hiện tại sau khi đổi tên cha), `has_account`/`linked_user_is_active` với tài khoản bị khóa, `api.me` trả `student_is_active` đúng cho sinh viên active/inactive và `NULL` cho staff, và `students.is_active = false` chặn `request_section`/`cancel_enrollment` (`P1025`) nhưng không chặn `cancel_underfilled`. Chạy `make db-test-reset && make db-test-roundtrip && make test-sql` (gồm cả kiểm tra quyền `api.me` sau `Down` rồi `Up` lại và kiểm tra nâng cấp `00010` có mã trùng hoa/thường trước khi làm sạch).
 2. **Go unit & contract/integration tests**:
-   - Cập nhật `TestAPIContractMatchesMigrations` từ `18` lên `37` hàm `api.*` (gồm chữ ký `api.me` mới).
-   - Cập nhật `internal/handler/iam_test.go` và `internal/server/api_integration_test.go` kiểm tra `student_is_active` trên `GET /api/v1/me`.
-   - Unit test cho `internal/academic` (strict JSON — gồm `PUT /specializations/:id` từ chối field thừa `major_id`, validation, error mapping, query parsing) và `internal/dao/academic_dao.go` (retry `40001` cho read, không retry write, map `P0002`/`23503`/`23505`).
-   - Integration test trên `TEST_DB`: vòng đời CRUD + audit trail + race đồng thời tạo con / tắt cha (kiểm tra `FOR SHARE` vs `FOR UPDATE`) + sinh viên bị tắt gọi `POST /registrations` và `/registrations/cancel` kèm `request_id` nhận `409 P1025` và tra lại được ở `GET /registrations/requests/:requestId`.
+   - Cập nhật `TestAPIContractMatchesMigrations`: `pg_proc` = `37`, stub `sqlc` = `21` (`9` cũ + `12` mới), DBTX = `16` (`9` cũ + `7` mới), `expectedAllProcs` đủ 37 chữ ký hai chiều và `api.me` 10 cột.
+   - Mở rộng `TestStoreIntegration` (`internal/database/pool_integration_test.go`) kiểm tra đúng tập chữ ký của `reg_auth` (`2` hàm), `reg_app` (`35` hàm), `PUBLIC` (`0` hàm gồm cả `audit.record_academic_change`), và cấm truy cập bảng trực tiếp.
+   - Cập nhật `internal/handler/iam_test.go` và `internal/server/api_integration_test.go` kiểm tra key `student_is_active` (`true`, `false`, `null`) trên `GET /api/v1/me`.
+   - Unit test cho `internal/academic` (`PUT /specializations/:id` từ chối `major_id`, `PUT /students/:id` thiếu `specialization_id` → `400` không đổi DB/không ghi audit, `null` xóa, validation, error mapping, query parsing) và `internal/dao/academic_dao.go` (retry `40001` cho read, không retry write, 7 kiểu trang rỗng & nullable, map `P0002`/`23503`/`23505`).
+   - Integration test trên `TEST_DB`: vòng đời CRUD + audit trail (kể cả đổi tên cha) + kiểm thử 2 kết nối đồng thời có đồng bộ `pg_blocking_pids` (`FOR SHARE` vs `FOR UPDATE`: A tạo/bật lại/đổi cha thắng → B `P1028`; B tắt cha thắng → A `P1027`; tắt SV đồng thời với đăng ký/đổi/hủy) + đổi ngành/khóa làm vượt trần tín chỉ (`21/21` → `21/18`, chỗ cũ giữ nguyên, đăng ký mới `P1009`, đổi lớp `00000` giữ `is_free_elective`) + đầy đủ ma trận M1.6 `P1025` (lớp/enrollment hợp lệ, UUID riêng cho register/switch có `turn_no` và cancel không có `turn_no`, HTTP `409` vs status-GET `200` với `http_status: 409`, phát lại UUID thành công trước khi tắt, phát lại UUID `P1025` sau khi bật lại, UUID khác payload `P1024`, `P1020`/`P1018` khi hồ sơ đang tắt, bật lại đăng ký UUID mới, `cancel_underfilled` với SV đã tắt, `0` drift).
 3. **Frontend Vitest & Playwright E2E**:
-   - Cập nhật `bff.test.ts`, `properties.test.ts` (verify allowlist 22 route, chặn path traversal / method sai / query lạ) và `i18n.test.ts` (kiểm tra parity `vi`/`en` cho namespace `academic`, thông báo `student_is_active = false` ở `registration.json`, và `P1025`–`P1029`).
-   - Component/flow test cho Sidebar + Table + Drawer (chuyên ngành chỉ đọc `Ngành` khi sửa, đổi ngành sinh viên reset chuyên ngành + warning, tắt sinh viên xác nhận `AlertDialog`, hiển thị lỗi `P1026`/`P1027`/`P1028`/`P1029`, hiển thị `Đã liên kết (đã khóa)`, diff audit dùng nhãn giải mã) và test `/registration` khóa nút + hiện thông báo khi `me.student_is_active === false`.
-   - Playwright E2E spec cho admin/registrar: đăng nhập tự chuyển `/admin/academic`, tạo Khoa → Ngành → Chuyên ngành → Khóa → Sinh viên → Giảng viên, kiểm tra lịch sử thay đổi ghi đúng người thao tác và giá trị cũ → mới, tắt `is_active` sinh viên và kiểm chứng trên cổng `/registration` thấy thông báo bị khóa, nút bị vô hiệu hóa, và gọi API trực tiếp bị từ chối `409 P1025`.
-4. **Cập nhật tài liệu**: [docs/database.md](../../database.md), [docs/api-contracts.md](../../api-contracts.md), [docs/business-rules.md](../../business-rules.md) (thêm `BR-ACAD-02`..`BR-ACAD-05`), [docs/architecture.md](../../architecture.md), [docs/ui.md](../../ui.md), [web/AGENTS.md](../../../web/AGENTS.md), và đánh dấu `[x]` M2.1 trong [roadmap-dang-ky-hoc-phan.md](../../roadmap-dang-ky-hoc-phan.md) sau khi toàn bộ gate pass.
+   - Cập nhật `bff.test.ts`, `properties.test.ts` (verify đủ 22 mẫu đường dẫn / 28 cặp `(method, path)` gồm toàn bộ 19 thao tác học vụ mới, method sai, ID sai, thiếu CSRF ở thao tác ghi, bỏ query ngoài danh sách trên `GET`, path traversal) và `i18n.test.ts` (parity `vi`/`en` cho namespace `academic`, thông báo `student_is_active = false` ở `registration.json`, `P1025`–`P1029`).
+   - Component/flow test cho Sidebar + Table + Drawer (chuyên ngành chỉ đọc `Ngành` khi sửa, đổi ngành/khóa sinh viên hiện cảnh báo trần tín chỉ + reset chuyên ngành, tắt sinh viên xác nhận `AlertDialog`, hiển thị lỗi `P1026`/`P1027`/`P1028`/`P1029`, hiển thị `Đã liên kết (đã khóa)`, diff audit dùng nhãn hiện tại, invalidate danh sách phụ thuộc) và test `/registration` (`useMeQuery` tải lại khi focus + `P1025` từ receipt/cancel/tra cứu lại, vô hiệu hóa cả nút xác nhận trong `AlertDialog` hủy đang mở, phân quyền redirect cho tài khoản có `academic.read` + `student_id` nhưng thiếu `enrollment.read`).
+   - Playwright E2E spec độc lập: dùng `admin` sẵn có (+ `registrar` test nếu kiểm tra), tạo 6 danh mục qua UI, lấy `student_id` từ `201`, dùng Playwright `APIRequestContext` gọi trực tiếp Go (`GO_URL` truyền qua `scripts/run_web_e2e.sh`) `POST /api/v1/admin/users` + `PUT /api/v1/admin/users/:id/roles/student` (không đưa token Go xuống trình duyệt), đăng ký sẵn một lớp dư chỗ từ context sinh viên riêng (không chạm `sv01`/`sv02`), tắt hồ sơ từ context cán bộ và kiểm tra cả tab sinh viên đang mở lẫn sau F5 (`409 P1025` cho register/switch/cancel + `GET /registrations/requests/:requestId`), sau đó bật lại hồ sơ, xác nhận nút dùng lại được, và dọn dữ liệu.
+4. **Tier 3, Tier 4 & cập nhật tài liệu**:
+   - **Tier 3 (smoke binary):** build `bin/api`, chạy trên DB cô lập, xác nhận `/health` + `/api/v1/health` `200`, route lạ `404` JSON, `SIGTERM` thoát sạch `<= 10s`.
+   - **Tier 4 (manual `LOAD_DB` vì M2.1 sửa `decide_section`/`cancel_enrollment`):** `make db-load-reset && make db-load-seed && TEST_BURST=10000 make test-load`, xác nhận `drift=0`, `hot` đúng `120` lượt thành công, theo dõi timeout và `p95`/`p99`.
+   - **Tài liệu:** [AGENTS.md](../../../AGENTS.md), [docs/runbook.md](../../runbook.md) (kiểm tra trùng mã trước `00011`, backup/restore khi `Down`, `GO_URL` E2E), [docs/database.md](../../database.md), [docs/api-contracts.md](../../api-contracts.md), [docs/business-rules.md](../../business-rules.md) (`BR-ACAD-02`..`BR-ACAD-05` — chỉ đánh dấu `VERIFIED` sau khi có test chạy thật), [docs/architecture.md](../../architecture.md), [docs/ui.md](../../ui.md), [web/AGENTS.md](../../../web/AGENTS.md), và đánh dấu `[x]` M2.1 trong [roadmap-dang-ky-hoc-phan.md](../../roadmap-dang-ky-hoc-phan.md) sau khi toàn bộ gate pass.
 
 ---
 
@@ -317,7 +339,7 @@ Khi tạo mới/cập nhật gán sang bản ghi cha **mới** (hoặc khi bật
 
 - Tên file và cấu trúc component con bên trong `web/src/features/academic/` (giữ theo quy tắc tách component gọn giống `features/registration` và `features/offerings`).
 - Chi tiết hiển thị bảng trên màn hình hẹp (mobile/tablet: ẩn bớt cột phụ hoặc cho cuộn ngang, ngăn trượt chuyển sang full-width overlay).
-- Bộ selector cha trong form tạo/sửa (`khoa`, `ngành`, `chuyên ngành`, `khóa`) mặc định nạp tối đa `page_size=100` (ưu tiên `is_active=true`, vẫn giữ giá trị cha hiện tại nếu đang sửa bản ghi cũ trỏ vào cha đã tắt). Nếu trường thực tế vượt 100 ngành/khóa thì nâng cấp sang ô tìm kiếm gợi ý (typeahead) mà không đổi contract API.
+- Bộ selector cha trong form tạo/sửa (`khoa`, `ngành`, `chuyên ngành`, `khóa`) mặc định nạp tối đa `page_size=100` (ưu tiên `is_active=true`, vẫn giữ giá trị cha hiện tại nếu đang sửa bản ghi cũ trỏ vào cha đã tắt). Nếu dữ liệu thật có thể vượt 100 mục, bổ sung nút tải tiếp hoặc ô tìm kiếm gọi máy chủ (`q`, `page`) để không chặn việc gán mới cho mục thứ 101+ mà không đổi contract API.
 - Bộ index phụ trên `academic.*` để tối ưu filter/count theo truy vấn thực tế và kế hoạch kiểm thử.
 - Không cần đụng vào `cmd/manage seed-dev` ngoài việc đảm bảo dữ liệu seed hiện tại vẫn chạy xanh qua migration `00011` (không trùng mã sau `lower(btrim(code))`).
 - Chi tiết nhãn `vi`/`en` trong `academic.json` và diff renderer của `audit.academic_changes` miễn rõ ràng, dễ đối chiếu và không chứa thuật ngữ kỹ thuật.
