@@ -27,17 +27,18 @@ const (
 	shutdownGraceTimeout  = 10 * time.Second
 	httpReadHeaderTimeout = 5 * time.Second
 	httpReadTimeout       = 10 * time.Second
-	httpWriteTimeout      = 15 * time.Second
+	httpWriteTimeout      = 25 * time.Second
 	httpIdleTimeout       = 60 * time.Second
 )
 
 // Options configures server handler and middleware wiring over existing database stores.
 type Options struct {
-	Logger              *slog.Logger
-	MaxPasswordHashes   int
-	LoginRateLimitRPS   float64
-	LoginRateLimitBurst int
-	TrustedProxyCIDRs   []string
+	Logger                   *slog.Logger
+	MaxPasswordHashes        int
+	LoginRateLimitRPS        float64
+	LoginRateLimitBurst      int
+	RegistrationWriteTimeout time.Duration
+	TrustedProxyCIDRs        []string
 }
 
 // NewHandler wires the DAO, service, admin, handler, and HTTP router layers onto dual database stores.
@@ -66,7 +67,7 @@ func NewHandler(appStore, authStore *database.Store, opts Options) *gin.Engine {
 		IAM:                 handler.NewIAMHandler(iamSvc),
 		Admin:               admin.NewHandler(adminSvc),
 		Scheduling:          handler.NewSchedulingHandler(schedulingSvc),
-		Registration:        handler.NewRegistrationHandler(registrationSvc),
+		Registration:        handler.NewRegistrationHandlerWithTimeout(registrationSvc, opts.RegistrationWriteTimeout),
 	})
 }
 
@@ -102,19 +103,24 @@ func Run() error {
 	defer authStore.Close()
 
 	engine := NewHandler(appStore, authStore, Options{
-		Logger:              slog.Default(),
-		MaxPasswordHashes:   cfg.MaxPasswordHashes,
-		LoginRateLimitRPS:   cfg.LoginRateLimitRPS,
-		LoginRateLimitBurst: cfg.LoginRateLimitBurst,
-		TrustedProxyCIDRs:   cfg.TrustedProxyCIDRs,
+		Logger:                   slog.Default(),
+		MaxPasswordHashes:        cfg.MaxPasswordHashes,
+		LoginRateLimitRPS:        cfg.LoginRateLimitRPS,
+		LoginRateLimitBurst:      cfg.LoginRateLimitBurst,
+		RegistrationWriteTimeout: cfg.RegistrationWriteTimeout,
+		TrustedProxyCIDRs:        cfg.TrustedProxyCIDRs,
 	})
 
+	writeTimeout := cfg.HTTPWriteTimeout
+	if writeTimeout <= 0 {
+		writeTimeout = httpWriteTimeout
+	}
 	srv := &http.Server{
 		Addr:              cfg.Address,
 		Handler:           engine,
 		ReadHeaderTimeout: httpReadHeaderTimeout,
 		ReadTimeout:       httpReadTimeout,
-		WriteTimeout:      httpWriteTimeout,
+		WriteTimeout:      writeTimeout,
 		IdleTimeout:       httpIdleTimeout,
 	}
 

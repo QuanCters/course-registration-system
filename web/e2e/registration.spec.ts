@@ -31,7 +31,15 @@ function activeEnrollmentRows(page: Page): Locator {
     .filter({ hasText: "Đang giữ chỗ" });
 }
 
+async function waitForEnrollmentsLoaded(page: Page): Promise<void> {
+  const loadedMarker = enrollmentSection(page)
+    .getByText(/Chưa có đăng ký nào trong học kỳ này\.|Đang giữ chỗ|Đã hủy|Đã chốt/)
+    .first();
+  await expect(loadedMarker).toBeVisible();
+}
+
 async function cancelAllActiveEnrollments(page: Page): Promise<void> {
+  await waitForEnrollmentsLoaded(page);
   while (true) {
     const activeRow = activeEnrollmentRows(page).first();
     if ((await activeRow.count()) === 0) {
@@ -123,6 +131,8 @@ test.describe("Milestone 1 Student Registration E2E", () => {
       // Reload both browsers and verify DB truth has exactly 1 active enrollment across both
       await page1.reload();
       await page2.reload();
+      await waitForEnrollmentsLoaded(page1);
+      await waitForEnrollmentsLoaded(page2);
       const held1 = await activeEnrollmentRows(page1).count();
       const held2 = await activeEnrollmentRows(page2).count();
       expect(held1 + held2).toBe(1);
@@ -213,7 +223,7 @@ test.describe("Milestone 1 Student Registration E2E", () => {
     const submitBtn = optionSubmitButton(page, "Lớp chính L02");
     await submitBtn.click();
 
-    await expect(page.getByText("Đã đồng bộ trạng thái mới nhất từ database")).toBeVisible();
+    await expect(page.getByText("Đã cập nhật danh sách đăng ký")).toBeVisible();
     expect(postCount).toBe(1);
     await expect(activeEnrollmentRows(page).filter({ hasText: "MATH101" }).first()).toBeVisible();
 
@@ -299,11 +309,78 @@ test.describe("Milestone 1 Student Registration E2E", () => {
     await expect(sectionPicker(page).getByTestId("selected-offering-heading")).toContainText("MATH101");
     await optionSubmitButton(page, "Lớp chính L02").click();
 
-    await expect(page.getByText("Đã đồng bộ trạng thái mới nhất từ database")).toBeVisible();
+    await expect(page.getByText("Đã cập nhật danh sách đăng ký")).toBeVisible();
     expect(postCount).toBe(1);
     expect(statusCalls).toBeGreaterThanOrEqual(2);
     await expect(page.getByText(/Đăng ký thành công/)).toBeVisible();
     await expect(activeEnrollmentRows(page).filter({ hasText: "MATH101" }).first()).toBeVisible();
+
+    await page.unroute("**/api/v1/registrations/requests/*");
+    await page.unroute("**/api/v1/registrations");
+    await cancelAllActiveEnrollments(page);
+  });
+
+  test("manual recheck stays unconfirmed while found=false and stop-waiting opens AlertDialog to unresolved then confirms later", async ({ page }) => {
+    await loginAs(page, "sv01", "Student@12345");
+    await cancelAllActiveEnrollments(page);
+
+    let postCount = 0;
+    let forceNotFound = true;
+    await page.route("**/api/v1/registrations", async (route) => {
+      if (route.request().method() === "POST") {
+        postCount += 1;
+        await route.fetch();
+        await route.abort("timedout");
+        return;
+      }
+      await route.continue();
+    });
+    await page.route("**/api/v1/registrations/requests/*", async (route) => {
+      if (forceNotFound) {
+        const reqId = route.request().url().split("/").pop() ?? "";
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({ request_id: reqId, found: false }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+
+    await page.getByRole("button", { name: /MATH101/ }).click();
+    await optionSubmitButton(page, "Lớp chính L02").click();
+
+    await expect(page.getByText("Chưa xác nhận được kết quả xử lý của yêu cầu vừa gửi")).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(page.getByRole("button", { name: "Kiểm tra lại kết quả" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Dừng chờ xác nhận" })).toBeVisible();
+
+    // Manual recheck with found=false does NOT falsely report updated/synced
+    await page.getByRole("button", { name: "Kiểm tra lại kết quả" }).click();
+    await expect(page.getByText("Mất phản hồi từ máy chủ — đang xác minh kết quả yêu cầu")).toBeVisible();
+    await expect(page.getByText("Chưa xác nhận được kết quả xử lý của yêu cầu vừa gửi")).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(page.getByText("Đã cập nhật danh sách đăng ký")).not.toBeVisible();
+
+    // Stop waiting requires AlertDialog confirmation and transitions to unresolved without cancelling transaction
+    await page.getByRole("button", { name: "Dừng chờ xác nhận" }).click();
+    await expect(
+      page.getByText(
+        "Hệ thống chưa xác định được kết quả của yêu cầu trước. Yêu cầu này vẫn có thể được xử lý. Bạn có muốn dừng chờ và tiếp tục sử dụng hệ thống không?",
+      ),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Xác nhận" }).click();
+    await expect(page.getByText("Đang có yêu cầu trước chưa xác định kết quả")).toBeVisible();
+
+    // Once backend status lookup succeeds, clicking recheck resolves unresolved -> synced with preserved request_id
+    forceNotFound = false;
+    await page.getByRole("button", { name: "Kiểm tra lại kết quả" }).click();
+    await expect(page.getByText("Đã cập nhật danh sách đăng ký")).toBeVisible();
+    await expect(page.getByText(/Đăng ký thành công/)).toBeVisible();
+    expect(postCount).toBe(1);
 
     await page.unroute("**/api/v1/registrations/requests/*");
     await page.unroute("**/api/v1/registrations");

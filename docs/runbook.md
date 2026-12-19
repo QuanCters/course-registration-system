@@ -4,8 +4,8 @@
 
 Runtime code reads environment variables **only** in [internal/config/config.go](../internal/config/config.go) and never auto-loads `.env`. See [.env.example](../.env.example) for local defaults.
 
-- **Runtime (`internal/config`)**: `PORT` (`8080`), `GIN_MODE` (`debug`), `DATABASE_URL` (`reg_app`), `AUTH_DATABASE_URL` (`reg_auth`), `DB_MAX_CONNS` (`16`), `AUTH_DB_MAX_CONNS` (`2`), `MAX_PASSWORD_HASHES` (`4`), `LOGIN_RATE_LIMIT_RPS` (`20`), `LOGIN_RATE_LIMIT_BURST` (`40`), `TRUSTED_PROXY_CIDRS` (`""` -> `SetTrustedProxies(nil)`).
-- **Web BFF (`web/`)**: `GO_API_BASE_URL` (`http://127.0.0.1:8080`), `APP_ORIGIN`, `BFF_TRUST_PROXY` (`"true"` behind nginx), `AUTH_COOKIE_SECURE` (`"true"` in HTTPS prod; `"false"` only on local HTTP).
+- **Runtime (`internal/config`)**: `PORT` (`8080`), `GIN_MODE` (`debug`), `DATABASE_URL` (`reg_app`), `AUTH_DATABASE_URL` (`reg_auth`), `DB_MAX_CONNS` (`16`), `AUTH_DB_MAX_CONNS` (`2`), `MAX_PASSWORD_HASHES` (`4`), `LOGIN_RATE_LIMIT_RPS` (`20`), `LOGIN_RATE_LIMIT_BURST` (`40`), `REGISTRATION_WRITE_TIMEOUT` (`23s`), `HTTP_WRITE_TIMEOUT` (`25s`), `TRUSTED_PROXY_CIDRS` (`""` -> `SetTrustedProxies(nil)`).
+- **Web BFF & Client (`web/`)**: `GO_API_BASE_URL` (`http://127.0.0.1:8080`), `APP_ORIGIN`, `BFF_TRUST_PROXY` (`"true"` behind nginx), `AUTH_COOKIE_SECURE` (`"true"` in HTTPS prod; `"false"` only on local HTTP), `BFF_MUTATION_TIMEOUT_MS` (`28000`), `CLIENT_MUTATION_TIMEOUT_MS` / `NEXT_PUBLIC_MUTATION_TIMEOUT_MS` (`35000`; paired with `32s` `proxy_read_timeout` in [nginx.conf](../docker/nginx.conf)).
 - **Operational & isolated test vars (never read in `internal/config`)**:
   - `MIGRATION_DATABASE_URL` (`reg_owner`): `goose` migrations and `cmd/manage` (`bootstrap-admin`, `seed-dev`) on the primary DB only.
   - `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_SSLMODE`, `BOOTSTRAP_DATABASE_URL`, `BOOTSTRAP_ADMIN_URL`: Docker and `Makefile` admin tasks.
@@ -63,17 +63,17 @@ Full frontend architecture and recovery details live in [docs/ui.md](ui.md). Not
 
 ```bash
 make web-install    # Install Next.js + Playwright dependencies via pnpm
-make web-check      # eslint, tsc --noEmit, Vitest/RTL (5 files, 30 tests), and standalone next build
-make web-e2e        # Isolated course_registration_e2e DB -> Go :18080 -> Next.js :13000 -> Playwright (7 specs)
-make bench-bff      # Measure Go direct vs Next.js BFF latency (scripts/bench_bff.mjs)
+make web-check      # eslint, tsc --noEmit, Vitest/RTL (5 files, 32 tests), and standalone next build
+make web-e2e        # Isolated course_registration_e2e DB -> Go :18080 -> Next.js :13000 -> Playwright (8 specs)
+make bench-bff      # Measure Go direct vs Next.js BFF latency with request_id (scripts/bench_bff.mjs)
 ```
 
-Baseline `make bench-bff` measurement (`2026-12-19`, local loopback after M1.6 + new UI port, isolated `course_registration_e2e`, `CONCURRENCY=10`, `READ_ITERATIONS=100` 3-route read bundles, `WRITE_ITERATIONS=20` serial `register + cancel` roundtrips):
+Baseline `make bench-bff` measurement (`2026-12-19`, with `request_id` + migration `00010` on isolated `course_registration_e2e`, `CONCURRENCY=10`, `READ_ITERATIONS=100` 3-route read bundles, `WRITE_ITERATIONS=20` serial `register + cancel` roundtrips):
 
 | Workload | Go Direct (`:18080`) | Next.js BFF (`:13000 -> :18080`) |
 |---|---|---|
-| Read bundle (3 GETs/iter, 100x @ 10 conc) | `363.2 RPS` · P50 `19.76ms` · P95 `89.47ms` · P99 `95.52ms` | `93.7 RPS` · P50 `100.08ms` · P95 `148.11ms` · P99 `178.05ms` |
-| Write roundtrip (`register` + `cancel`, 20x serial) | `71.1 RPS` · P50 `10.34ms` · P95 `17.78ms` · P99 `52.61ms` | `57.3 RPS` · P50 `17.27ms` · P95 `18.82ms` · P99 `20.74ms` |
+| Read bundle (3 GETs/iter, 100x @ 10 conc) | `329.5 RPS` · P50 `23.01ms` · P95 `87.67ms` · P99 `97.14ms` | `85.5 RPS` · P50 `110.18ms` · P95 `172.40ms` · P99 `176.27ms` |
+| Write roundtrip (`register` + `cancel` w/ `request_id`, 20x serial) | `66.7 RPS` · P50 `11.33ms` · P95 `20.60ms` · P99 `47.12ms` | `54.3 RPS` · P50 `17.88ms` · P95 `20.39ms` · P99 `20.92ms` |
 
 ### Tier 3 — Runtime Binary Smoke Gate
 
@@ -102,10 +102,18 @@ TEST_BURST=10000 make test-load
 
 [db/fixtures/seed.sql](../db/fixtures/seed.sql) populates 50,000 students and 50,000 initial enrollments (`audit.registration_receipts` empty). Always run `make db-load-reset && make db-load-seed` before re-running or switching to `TEST_BURST=15000`.
 
+Baseline `TEST_BURST=10000 make test-load` (`2026-12-19`, `pool=16`, `timeout=23s`, with per-request `request_id` + migration `00010`):
+- `spread` (distributed sections): `p50=5.258s`, `p95=9.749s`, `p99=10.207s`, `last=10.308s`, `counts=00000:10000`, `drift=0`.
+- `hot` (10,000 concurrent calls to one offering lock): `p50=10.451s`, `p95=19.734s`, `p99=20.562s`, `last=20.780s`, `counts=00000:120, P1005:9870, P1006:10`, `drift=0`.
+
+**Benchmark interpretation & timeout budget notes:**
+- `make test-load` exercises the Go `httptest` router + `pgxpool` directly (`pool=16`, enforcing `REGISTRATION_WRITE_TIMEOUT=23s` via `config.Load()`) without browser/BFF HTTP sockets; `make bench-bff` compares loopback HTTP overhead (100 concurrent 3-GET bundles + 20 serial single-student writes) and does **not** simulate 10,000+ concurrent multi-student writes through Next.js.
+- Under extreme single-section contention (`hot`, `10,000` concurrent writes), tail latency (`20.780s`) stays inside the default `23s` Go write context timeout (`REGISTRATION_WRITE_TIMEOUT`) / `25s` Go `HTTP_WRITE_TIMEOUT` / `28s` BFF / `32s` Nginx / `35s` Browser ladder, whereas a `15,000` single-section burst would trigger `504 gateway_timeout` (`request_id` recovery) unless timeouts or DB pool/contention tuning are adjusted after deployment-target load testing.
+
 ## 4. Schema & Codegen Workflow
 
 ```bash
-make migrate-create name=<change_name>   # Never edit applied migrations 00001..00009
+make migrate-create name=<change_name>   # Never edit applied migrations 00001..00010
 make migrate-up
 make sqlc                                # Regenerates internal/database/*.go from db/sqlc/ & db/queries/
 make check

@@ -12,9 +12,10 @@ import { SectionPicker } from "@/features/offerings/section-picker";
 import { ReceiptBanner } from "@/features/registration/receipt-banner";
 import { RegistrationPeriodCard } from "@/features/registration/registration-period-card";
 import { SyncRecoveryBanner } from "@/features/registration/sync-recovery-banner";
-import { ApiClientError, type ApiClient } from "@/lib/api/client";
+import { ApiClientError, useApiClient, type ApiClient } from "@/lib/api/client";
 import { useTranslation } from "@/lib/i18n";
 import {
+  checkUnresolvedRequestsOnce,
   resyncRegistrationState,
   useCancelEnrollmentMutation,
   useEnrollmentDetailsQuery,
@@ -33,16 +34,25 @@ export function RegistrationWorkspace({
   client: clientOverride,
   searchDebounceMs = SEARCH_DEBOUNCE_MS,
   recoveryPollDelaysMs,
+  mutationTimeoutMs,
 }: {
   client?: ApiClient;
   searchDebounceMs?: number;
   recoveryPollDelaysMs?: number[];
+  mutationTimeoutMs?: number;
 }): React.JSX.Element {
   const { t, translateError } = useTranslation();
+  const apiClient = useApiClient(clientOverride);
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const queryClient = useQueryClient();
+
+  useEffect(() => {
+    if (mutationTimeoutMs && apiClient.setMutationTimeoutMs) {
+      apiClient.setMutationTimeoutMs(mutationTimeoutMs);
+    }
+  }, [apiClient, mutationTimeoutMs]);
 
   const initialQuery = searchParams.get("q") ?? "";
   const rawPage = Number(searchParams.get("page") ?? "1");
@@ -51,7 +61,9 @@ export function RegistrationWorkspace({
   const [searchQuery, setSearchQuery] = useState(initialQuery);
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState(initialQuery);
   const [page, setPage] = useState(initialPage);
-  const searchMountRef = useRef(true);
+  const searchParamsRef = useRef(searchParams);
+  searchParamsRef.current = searchParams;
+  const lastCommittedSearchRef = useRef(initialQuery);
 
   const selectedSemesterId = useRegistrationUIStore((s) => s.selectedSemesterId);
   const selectedOfferingId = useRegistrationUIStore((s) => s.selectedOfferingId);
@@ -61,8 +73,11 @@ export function RegistrationWorkspace({
   const syncRecoveryMessage = useRegistrationUIStore((s) => s.syncRecoveryMessage);
   const lastUncertainRequestId = useRegistrationUIStore((s) => s.lastUncertainRequestId);
   const lastUncertainOfferingId = useRegistrationUIStore((s) => s.lastUncertainOfferingId);
+  const listsRefreshedAfterPoll = useRegistrationUIStore((s) => s.listsRefreshedAfterPoll);
+  const unresolvedRequests = useRegistrationUIStore((s) => s.unresolvedRequests);
   const setSelectedSemesterId = useRegistrationUIStore((s) => s.setSelectedSemesterId);
   const setSelectedOfferingId = useRegistrationUIStore((s) => s.setSelectedOfferingId);
+  const stopWaitingForConfirmation = useRegistrationUIStore((s) => s.stopWaitingForConfirmation);
 
   const meQuery = useMeQuery(clientOverride);
   const semestersQuery = useSemestersQuery(clientOverride);
@@ -150,7 +165,7 @@ export function RegistrationWorkspace({
 
   const syncUrlParams = useCallback(
     (nextQ: string, nextPage: number): void => {
-      const params = new URLSearchParams(searchParams.toString());
+      const params = new URLSearchParams(searchParamsRef.current.toString());
       if (nextQ.trim()) {
         params.set("q", nextQ.trim());
       } else {
@@ -164,25 +179,28 @@ export function RegistrationWorkspace({
       const qs = params.toString();
       router.replace(qs ? `${pathname}?${qs}` : pathname);
     },
-    [pathname, router, searchParams],
+    [pathname, router],
   );
 
   useEffect(() => {
-    if (searchMountRef.current) {
-      searchMountRef.current = false;
+    if (lastCommittedSearchRef.current === searchQuery) {
       return undefined;
     }
     if (searchDebounceMs <= 0) {
+      lastCommittedSearchRef.current = searchQuery;
       setDebouncedSearchQuery(searchQuery);
       syncUrlParams(searchQuery, 1);
       return undefined;
     }
     const timer = window.setTimeout(() => {
+      lastCommittedSearchRef.current = searchQuery;
       setDebouncedSearchQuery(searchQuery);
       syncUrlParams(searchQuery, 1);
     }, searchDebounceMs);
     return () => window.clearTimeout(timer);
   }, [searchQuery, searchDebounceMs, syncUrlParams]);
+
+  const isSearchPending = searchQuery !== debouncedSearchQuery;
 
   function handleSearchChange(nextQ: string): void {
     setSearchQuery(nextQ);
@@ -196,6 +214,22 @@ export function RegistrationWorkspace({
     setSelectedOfferingId(null);
     syncUrlParams(debouncedSearchQuery, clamped);
   }
+
+  useEffect(() => {
+    if (unresolvedRequests.length === 0) {
+      return undefined;
+    }
+    const handleFocus = (): void => {
+      void checkUnresolvedRequestsOnce(
+        queryClient,
+        effectiveSemesterId,
+        selectedOfferingId,
+        apiClient,
+      );
+    };
+    window.addEventListener("focus", handleFocus);
+    return () => window.removeEventListener("focus", handleFocus);
+  }, [apiClient, effectiveSemesterId, queryClient, selectedOfferingId, unresolvedRequests.length]);
 
   const isBusy = requestMutation.isPending || cancelMutation.isPending;
 
@@ -256,15 +290,40 @@ export function RegistrationWorkspace({
         <SyncRecoveryBanner
           status={syncRecoveryStatus}
           message={syncRecoveryMessage}
+          canStopWaiting={
+            syncRecoveryStatus === "sync_failed" &&
+            listsRefreshedAfterPoll &&
+            lastUncertainRequestId !== null
+          }
+          unresolvedCount={unresolvedRequests.length}
           onManualResync={() => {
             void resyncRegistrationState(
               queryClient,
               effectiveSemesterId,
               lastUncertainOfferingId ?? selectedOfferingId,
               {
-                client: clientOverride,
+                client: apiClient,
                 requestId: lastUncertainRequestId,
-                requireConfirmation: false,
+                requireConfirmation: Boolean(lastUncertainRequestId),
+                pollDelaysMs: recoveryPollDelaysMs,
+              },
+            );
+          }}
+          onStopWaiting={stopWaitingForConfirmation}
+          onRecheckUnresolved={() => {
+            if (unresolvedRequests.length === 0 && !lastUncertainRequestId) {
+              return;
+            }
+            void resyncRegistrationState(
+              queryClient,
+              effectiveSemesterId,
+              unresolvedRequests[0]?.offeringId ?? selectedOfferingId,
+              {
+                client: apiClient,
+                requestId: unresolvedRequests[0]?.requestId ?? lastUncertainRequestId,
+                requireConfirmation: true,
+                pollDelaysMs: [0],
+                fromUnresolvedBanner: true,
               },
             );
           }}
@@ -284,7 +343,7 @@ export function RegistrationWorkspace({
               totalPages={totalPages}
               total={totalOfferings}
               onPageChange={handlePageChange}
-              isLoading={offeringsQuery.isLoading || semestersQuery.isLoading}
+              isLoading={offeringsQuery.isLoading || semestersQuery.isLoading || isSearchPending}
               error={offeringsQuery.isError ? formatQueryError(offeringsQuery.error) : null}
               onRetry={() => {
                 void offeringsQuery.refetch();
@@ -294,13 +353,16 @@ export function RegistrationWorkspace({
 
           <div className="space-y-5 lg:col-span-7">
             <SectionPicker
-              selectedOfferingId={selectedOfferingId}
-              selectedOffering={selectedOfferingMeta}
+              selectedOfferingId={isSearchPending ? null : selectedOfferingId}
+              selectedOffering={isSearchPending ? null : selectedOfferingMeta}
               sections={sectionsQuery.data?.items ?? []}
               activeEnrollment={activeEnrollmentForSelectedOffering}
               activePeriod={activePeriod}
               hasStudentProfile={hasStudentProfile}
-              enrollmentsUnavailable={enrollmentsQuery.isError}
+              enrollmentsUnavailable={
+                hasStudentProfile &&
+                (enrollmentsQuery.isError || enrollmentsQuery.isPending || !enrollmentsQuery.isSuccess)
+              }
               isLoading={sectionsQuery.isLoading}
               error={sectionsQuery.isError ? formatQueryError(sectionsQuery.error) : null}
               onRetry={() => {

@@ -108,7 +108,7 @@ All HTTP endpoints are wired in [internal/router/router.go](../internal/router/r
 
 #### 10. `POST /api/v1/registrations`
 - **Auth / Pool**: `BearerAuth` (`enrollment.create` or `enrollment.switch` + non-null `student_id`) → `appStore` (`api.request_section`, **NO retry on `40001`**).
-- **Request**: `{"section_id": <int64 > 0>, "lab_id"?: <int64 > 0 | null>, "existing_id"?: <int64 > 0 | null>, "request_id"?: <uuid string | null>}` (omitted or `null` optional fields map to SQL `NULL`; unknown fields like `student_id` and malformed `request_id` fail with `400`). Providing `request_id` records the final outcome in `audit.client_request_outcomes` so interrupted responses can be looked up and duplicate submissions with the same `request_id` return the original receipt idempotently.
+- **Request**: `{"section_id": <int64 > 0>, "lab_id"?: <int64 > 0 | null>, "existing_id"?: <int64 > 0 | null>, "request_id"?: <uuid string | null>}` (omitted or `null` optional fields map to SQL `NULL`; unknown fields like `student_id` and malformed `request_id` fail with `400`). Providing `request_id` records the final outcome (including pre-receipt `P1018`/`P1020` rejections) in `audit.client_request_outcomes` so interrupted responses can be looked up; repeating the exact `(student_id, request_id, section_id, lab_id, existing_id)` replays the original outcome, while reusing `request_id` with a different operation or parameters (`IS DISTINCT FROM`) returns `409 P1024`.
 - **Response**:
   - `200 OK` (`accepted: true`, `result_code: "00000"`) or `409 Conflict` (`accepted: false`, receipt-level business rejection `P1001`–`P1014`, `P1018`, `P1021`, `P1023`):
     ```json
@@ -122,20 +122,20 @@ All HTTP endpoints are wired in [internal/router/router.go](../internal/router/r
     }
     ```
     (`policy_code` serializes as `""` if PostgreSQL `policy_code` is `NULL`).
-  - Pre-receipt errors return `ErrorResponse`: `401` (`28000`), `403` (`42501`), `409` (`P1018` missing `existing_id` when switching lab on same section, `P1020` section not found, `40001` `concurrency_conflict`).
+  - Pre-receipt / idempotency / concurrency errors return `ErrorResponse`: `401` (`28000`), `403` (`42501`), `409` (`P1018` missing `existing_id` when switching lab on same section, `P1020` section not found, `P1024` `request_id` reused for different parameters/operation, `40001` `concurrency_conflict`).
 
 #### 11. `POST /api/v1/registrations/cancel`
 - **Auth / Pool**: `BearerAuth` (`enrollment.cancel` permission; note `api.cancel_enrollment` rejects null `student_id` with `P1018` `409` rather than `42501` `403`) → `appStore` (`api.cancel_enrollment`, **NO retry**).
-- **Request**: `{"enrollment_id": <int64 > 0>, "request_id"?: <uuid string | null>}`.
+- **Request**: `{"enrollment_id": <int64 > 0>, "request_id"?: <uuid string | null>}` (providing `request_id` persists both `204` success and `P1xxx` rejections in `audit.client_request_outcomes` and enforces parameter parity on `enrollment_id` via `P1024`).
 - **Response**: `204 No Content`.
-- **Errors**: `400`, `401`, `403` (`42501` missing `enrollment.cancel` permission), `409` (`P1018` null `student_id` or missing/inactive/non-owned enrollment, `P1001` closed window, `P1014` disallowed phase, `P1012` corequisite violated by self-cancellation, `concurrency_conflict`).
+- **Errors**: `400`, `401`, `403` (`42501` missing `enrollment.cancel` permission), `409` (`P1018` null `student_id` or missing/inactive/non-owned enrollment, `P1001` closed window, `P1014` disallowed phase, `P1012` corequisite violated by self-cancellation, `P1024` `request_id` reused with different operation or `enrollment_id`, `concurrency_conflict`).
 
 #### 12. `GET /api/v1/registrations/requests/:requestId`
 - **Auth / Pool**: `BearerAuth` (`enrollment.read` + non-null `student_id`) → `appStore` (`api.registration_request_status`, retries `40001` ≤ 3).
 - **Params**: `:requestId` canonical UUID string (`400 invalid_request` if invalid).
 - **Response `200 OK`**:
-  - Absent or belonging to another student: `{"request_id": "...", "found": false}`
-  - Recorded outcome: `{"request_id": "...", "found": true, "operation": "register"|"cancel", "status": "completed"|"rejected", "http_status": 200|204|409, "receipt"?: {...}}` (`receipt` present when `operation = "register"`).
+  - Absent or belonging to another student (including `40001` rolled-back attempts): `{"request_id": "...", "found": false}`
+  - Recorded outcome: `{"request_id": "...", "found": true, "operation": "register"|"cancel", "status": "completed"|"rejected", "http_status": 200|204|409, "receipt"?: {...}, "error"?: {"code":"...","error":"..."}}` (`receipt` is present for receipted `register` requests; `error` is present for rejected non-receipt outcomes such as `cancel` rejections or pre-receipt `P1018`/`P1020` `register` rejections).
 
 #### 13. `GET /api/v1/enrollments?semester_id=<id>`
 - **Auth / Pool**: `BearerAuth` (`enrollment.read` + non-null `student_id`) → `appStore` (`api.my_enrollments`, retries `40001` ≤ 3).

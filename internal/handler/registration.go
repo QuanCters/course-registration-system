@@ -35,12 +35,13 @@ type cancelEnrollmentRequest struct {
 }
 
 type registrationRequestStatusResponse struct {
-	RequestID  string           `json:"request_id"`
-	Found      bool             `json:"found"`
-	Operation  string           `json:"operation,omitempty"`
-	Status     string           `json:"status,omitempty"`
-	HTTPStatus int16            `json:"http_status,omitempty"`
-	Receipt    *receiptResponse `json:"receipt,omitempty"`
+	RequestID  string               `json:"request_id"`
+	Found      bool                 `json:"found"`
+	Operation  string               `json:"operation,omitempty"`
+	Status     string               `json:"status,omitempty"`
+	HTTPStatus int16                `json:"http_status,omitempty"`
+	Receipt    *receiptResponse     `json:"receipt,omitempty"`
+	Error      *httpx.ErrorResponse `json:"error,omitempty"`
 }
 
 type myEnrollmentsResponse struct {
@@ -120,14 +121,25 @@ type cancelUnderfilledResponse struct {
 	Affected int32 `json:"affected"`
 }
 
+const defaultRegistrationWriteTimeout = 23 * time.Second
+
 // RegistrationHandler exposes HTTP endpoints for student registration and registrar section workflows.
 type RegistrationHandler struct {
-	svc *service.RegistrationService
+	svc          *service.RegistrationService
+	writeTimeout time.Duration
 }
 
-// NewRegistrationHandler constructs a registration HTTP handler backed by svc.
+// NewRegistrationHandler constructs a registration HTTP handler backed by svc with the default write timeout.
 func NewRegistrationHandler(svc *service.RegistrationService) *RegistrationHandler {
-	return &RegistrationHandler{svc: svc}
+	return &RegistrationHandler{svc: svc, writeTimeout: defaultRegistrationWriteTimeout}
+}
+
+// NewRegistrationHandlerWithTimeout constructs a registration HTTP handler with a configured write context timeout.
+func NewRegistrationHandlerWithTimeout(svc *service.RegistrationService, writeTimeout time.Duration) *RegistrationHandler {
+	if writeTimeout <= 0 {
+		writeTimeout = defaultRegistrationWriteTimeout
+	}
+	return &RegistrationHandler{svc: svc, writeTimeout: writeTimeout}
 }
 
 // RequestSection handles POST /api/v1/registrations.
@@ -142,7 +154,10 @@ func (h *RegistrationHandler) RequestSection(c *gin.Context) {
 		return
 	}
 
-	receipt, err := h.svc.RequestSection(c.Request.Context(), digest, entity.RequestSectionInput{
+	ctx, cancel := context.WithTimeout(c.Request.Context(), h.writeTimeout)
+	defer cancel()
+
+	receipt, err := h.svc.RequestSection(ctx, digest, entity.RequestSectionInput{
 		SectionID:  entity.SectionID(req.SectionID),
 		LabID:      convertPtr[int64, entity.LabID](req.LabID),
 		ExistingID: convertPtr[int64, entity.EnrollmentID](req.ExistingID),
@@ -172,7 +187,10 @@ func (h *RegistrationHandler) CancelEnrollment(c *gin.Context) {
 		return
 	}
 
-	if err := h.svc.CancelEnrollment(c.Request.Context(), digest, entity.CancelEnrollmentInput{
+	ctx, cancel := context.WithTimeout(c.Request.Context(), h.writeTimeout)
+	defer cancel()
+
+	if err := h.svc.CancelEnrollment(ctx, digest, entity.CancelEnrollmentInput{
 		EnrollmentID: entity.EnrollmentID(req.EnrollmentID),
 		RequestID:    req.RequestID,
 	}); err != nil {
@@ -206,6 +224,12 @@ func (h *RegistrationHandler) GetRegistrationRequestStatus(c *gin.Context) {
 	if status.Receipt != nil {
 		r := toReceiptResponse(*status.Receipt)
 		resp.Receipt = &r
+	}
+	if status.ErrorCode != "" {
+		resp.Error = &httpx.ErrorResponse{
+			Code:  status.ErrorCode,
+			Error: status.ErrorDetail,
+		}
 	}
 	c.JSON(http.StatusOK, resp)
 }

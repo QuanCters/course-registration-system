@@ -11,7 +11,6 @@ import (
 )
 
 type Querier interface {
-	CancelEnrollment(ctx context.Context, arg CancelEnrollmentParams) error
 	CancelUnderfilled(ctx context.Context, arg CancelUnderfilledParams) (int32, error)
 	ClassOptions(ctx context.Context, arg ClassOptionsParams) ([]SchedulingRegistrationOption, error)
 	CreateUser(ctx context.Context, arg CreateUserParams) (int64, error)

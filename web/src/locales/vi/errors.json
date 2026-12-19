@@ -22,7 +22,8 @@
   "P1021": "Nhà trường đã hủy lớp học phần này.",
   "P1022": "Lớp học phần không đủ điều kiện hủy.",
   "P1023": "Không tìm thấy hồ sơ sinh viên.",
-  "concurrency_conflict": "Xung đột cập nhật đồng thời. Vui lòng kiểm tra lại trạng thái mới nhất trước khi thao tác.",
+  "P1024": "Mã yêu cầu đã được sử dụng cho một thao tác hoặc lựa chọn khác.",
+  "concurrency_conflict": "Hệ thống đang bận xử lý nhiều yêu cầu cùng lúc. Vui lòng kiểm tra lại danh sách và thử lại.",
   "invalid_request": "Dữ liệu yêu cầu không hợp lệ.",
   "unauthorized": "Phiên đăng nhập không hợp lệ hoặc đã hết hạn.",
   "forbidden": "Tài khoản không có quyền thực hiện thao tác này.",
@@ -32,7 +33,7 @@
   "gateway_timeout": "Quá thời gian chờ phản hồi từ máy chủ nghiệp vụ.",
   "bad_gateway": "Không thể kết nối tới máy chủ nghiệp vụ.",
   "csrf_forbidden": "Yêu cầu không hợp lệ về nguồn gốc (CSRF).",
-  "network_uncertain": "Mất kết nối hoặc quá thời gian chờ. Hệ thống đang tải lại trạng thái thật từ cơ sở dữ liệu.",
+  "network_uncertain": "Mất kết nối hoặc quá thời gian chờ. Hệ thống đang kiểm tra lại trạng thái mới nhất.",
   "internal_error": "Lỗi hệ thống nội bộ. Vui lòng thử lại sau.",
   "route_not_found": "Không tìm thấy đường dẫn được yêu cầu.",
   "method_not_allowed": "Phương thức HTTP không được phép."

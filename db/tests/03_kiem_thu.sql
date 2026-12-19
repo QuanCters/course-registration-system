@@ -1178,11 +1178,19 @@ DO $m1_6_recovery$
 DECLARE
     fac bigint; maj bigint; coh bigint; stu bigint;
     uid bigint; tok bytea := decode('0909090909090909090909090909090909090909090909090909090909090909','hex');
-    sem bigint; crs bigint; off bigint; sec bigint; sec_full bigint;
+    sem bigint; crs bigint; off bigint; sec bigint; sec_ltth bigint; lab1 bigint; lab2 bigint; sec_full bigint;
     req1 uuid := '11111111-1111-4111-8111-111111111111';
     req2 uuid := '22222222-2222-4222-8222-222222222222';
     req3 uuid := '33333333-3333-4333-8333-333333333333';
-    r1 record; r2 record; st record;
+    req4 uuid := '44444444-4444-4444-8444-444444444444';
+    req5 uuid := '55555555-5555-4555-8555-555555555555';
+    req6 uuid := '66666666-6666-4666-8666-666666666666';
+    req7 uuid := '77777777-7777-4777-8777-777777777777';
+    req8 uuid := '88888888-8888-4888-8888-888888888888';
+    req9 uuid := '99999999-9999-4999-8999-999999999999';
+    req10 uuid := 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    r1 record; r2 record; st record; c1 record;
+    t_switch_reject bigint; e_switch_id bigint; o_row audit.client_request_outcomes%ROWTYPE;
 BEGIN
     ASSERT to_regclass('registration.enrollments_student_offering_all') IS NOT NULL,
         'Thiếu index enrollments_student_offering_all';
@@ -1207,31 +1215,153 @@ BEGIN
     INSERT INTO scheduling.sections(offering_id, code, capacity, has_lab) VALUES (off, 'L1', 5, false) RETURNING id INTO sec;
     INSERT INTO scheduling.sections(offering_id, code, capacity, has_lab) VALUES (off, 'L2', 1, false) RETURNING id INTO sec_full;
     UPDATE scheduling.sections SET current_enrollment = 1 WHERE id = sec_full;
+    INSERT INTO scheduling.sections(offering_id, code, capacity, has_lab) VALUES (off, 'L3', 5, true) RETURNING id INTO sec_ltth;
+    INSERT INTO scheduling.lab_sections(section_id, code, capacity) VALUES (sec_ltth, 'TH1', 5) RETURNING id INTO lab1;
+    INSERT INTO scheduling.lab_sections(section_id, code, capacity) VALUES (sec_ltth, 'TH2', 5) RETURNING id INTO lab2;
 
     SELECT * INTO STRICT st FROM api.registration_request_status(tok, req1);
     ASSERT NOT st.found;
 
-    -- Idempotent request_section (accepted)
+    -- 1. Idempotent request_section (accepted) + payload mismatch checks (IS DISTINCT FROM)
     SELECT * INTO STRICT r1 FROM api.request_section(tok, sec, NULL, NULL, req1);
     SELECT * INTO STRICT r2 FROM api.request_section(tok, sec, NULL, NULL, req1);
     ASSERT r1.accepted AND r2.accepted AND r1.turn_no = r2.turn_no AND r1.enrollment_id = r2.enrollment_id;
 
+    BEGIN
+        PERFORM * FROM api.request_section(tok, sec_full, NULL, NULL, req1);
+        RAISE EXCEPTION 'Cùng request_id nhưng khác section_id phải báo lỗi P1024';
+    EXCEPTION WHEN SQLSTATE 'P1024' THEN NULL; END;
+
+    BEGIN
+        PERFORM * FROM api.request_section(tok, sec, lab1, NULL, req1);
+        RAISE EXCEPTION 'Cùng request_id nhưng khác lab_id (NULL vs NOT NULL) phải báo lỗi P1024';
+    EXCEPTION WHEN SQLSTATE 'P1024' THEN NULL; END;
+
+    BEGIN
+        PERFORM * FROM api.cancel_enrollment(tok, r1.enrollment_id, req1);
+        RAISE EXCEPTION 'Cùng request_id nhưng khác operation phải báo lỗi P1024';
+    EXCEPTION WHEN SQLSTATE 'P1024' THEN NULL; END;
+
     SELECT * INTO STRICT st FROM api.registration_request_status(tok, req1);
     ASSERT st.found AND st.operation = 'register' AND st.status = 'completed' AND st.http_status = 200 AND st.turn_no = r1.turn_no AND st.enrollment_id = r1.enrollment_id;
 
-    -- Idempotent cancel_enrollment
-    PERFORM api.cancel_enrollment(tok, r1.enrollment_id, req2);
-    PERFORM api.cancel_enrollment(tok, r1.enrollment_id, req2);
+    -- 2. Idempotent cancel_enrollment + payload mismatch + rejected double-cancel persistence
+    SELECT * INTO STRICT c1 FROM api.cancel_enrollment(tok, r1.enrollment_id, req2);
+    ASSERT c1.accepted AND c1.result_code = '00000';
+    SELECT * INTO STRICT c1 FROM api.cancel_enrollment(tok, r1.enrollment_id, req2);
+    ASSERT c1.accepted AND c1.result_code = '00000';
+    BEGIN
+        PERFORM * FROM api.cancel_enrollment(tok, r1.enrollment_id + 1, req2);
+        RAISE EXCEPTION 'Cùng request_id nhưng khác enrollment_id phải báo lỗi P1024';
+    EXCEPTION WHEN SQLSTATE 'P1024' THEN NULL; END;
     SELECT * INTO STRICT st FROM api.registration_request_status(tok, req2);
     ASSERT st.found AND st.operation = 'cancel' AND st.status = 'completed' AND st.http_status = 204 AND st.enrollment_id = r1.enrollment_id;
 
-    -- Rejected P1005 receipt persisted in client_request_outcomes
+    -- Cancelling an already-cancelled enrollment with a fresh request_id persists rejected P1018
+    SELECT * INTO STRICT c1 FROM api.cancel_enrollment(tok, r1.enrollment_id, req4);
+    ASSERT NOT c1.accepted AND c1.result_code = 'P1018';
+    SELECT * INTO STRICT st FROM api.registration_request_status(tok, req4);
+    ASSERT st.found AND st.operation = 'cancel' AND st.status = 'rejected' AND st.http_status = 409 AND st.result_code = 'P1018';
+
+    -- 3. Rejected P1005 receipt persisted in client_request_outcomes
     SELECT * INTO STRICT r1 FROM api.request_section(tok, sec_full, NULL, NULL, req3);
     ASSERT NOT r1.accepted AND r1.result_code = 'P1005';
     SELECT * INTO STRICT st FROM api.registration_request_status(tok, req3);
     ASSERT st.found AND st.operation = 'register' AND st.status = 'rejected' AND st.http_status = 409 AND st.result_code = 'P1005' AND st.turn_no = r1.turn_no;
 
-    RAISE NOTICE 'Đạt | M1.6 request_id idempotency, lookup status và index enrollments_student_offering_all';
+    -- 4. Pre-receipt rejections (P1018 missing existing_id & P1020 missing section) persist with turn_no IS NULL
+    SELECT * INTO STRICT r1 FROM api.request_section(tok, sec_ltth, lab1, NULL);
+    ASSERT r1.accepted;
+    SELECT * INTO STRICT r2 FROM api.request_section(tok, sec_ltth, lab2, NULL, req5);
+    ASSERT NOT r2.accepted AND r2.turn_no IS NULL AND r2.result_code = 'P1018';
+    SELECT * INTO STRICT st FROM api.registration_request_status(tok, req5);
+    ASSERT st.found AND st.operation = 'register' AND st.status = 'rejected' AND st.http_status = 409 AND st.result_code = 'P1018' AND st.turn_no IS NULL;
+
+    -- Replaying same (req5, sec_ltth, lab2, NULL) returns cached P1018, while swapping lab raises P1024
+    SELECT * INTO STRICT r2 FROM api.request_section(tok, sec_ltth, lab2, NULL, req5);
+    ASSERT NOT r2.accepted AND r2.turn_no IS NULL AND r2.result_code = 'P1018';
+    BEGIN
+        PERFORM * FROM api.request_section(tok, sec_ltth, lab1, NULL, req5);
+        RAISE EXCEPTION 'Cùng req5 nhưng đổi sang lab1 phải báo lỗi P1024';
+    EXCEPTION WHEN SQLSTATE 'P1024' THEN NULL; END;
+
+    SELECT * INTO STRICT r2 FROM api.request_section(tok, 9999999, NULL, NULL, req6);
+    ASSERT NOT r2.accepted AND r2.turn_no IS NULL AND r2.result_code = 'P1020';
+    SELECT * INTO STRICT st FROM api.registration_request_status(tok, req6);
+    ASSERT st.found AND st.operation = 'register' AND st.status = 'rejected' AND st.http_status = 409 AND st.result_code = 'P1020';
+
+    -- 5. Legacy 00008 outcome compatibility (un-backfillable row stays has_request_params = false)
+    INSERT INTO audit.client_request_outcomes(student_id, request_id, operation, status, http_status, result_code, detail, turn_no, enrollment_id, policy_code, has_request_params)
+    VALUES (stu, req7, 'register', 'completed', 200, '00000', 'Legacy OK', 999999, r1.enrollment_id, 'v1', false);
+    SELECT * INTO STRICT r2 FROM api.request_section(tok, sec, NULL, NULL, req7);
+    ASSERT r2.accepted AND r2.turn_no = 999999;
+
+    -- 6. Deterministic backfill of legacy 00008 outcomes from receipts & cancel enrollment_id
+    e_switch_id := r1.enrollment_id;
+    SELECT * INTO STRICT r2 FROM api.request_section(tok, sec_full, NULL, e_switch_id);
+    ASSERT NOT r2.accepted AND r2.turn_no IS NOT NULL;
+    t_switch_reject := r2.turn_no;
+
+    INSERT INTO audit.client_request_outcomes(student_id, request_id, operation, status, http_status, result_code, detail, turn_no, enrollment_id, policy_code, has_request_params)
+    VALUES (stu, req8, 'register', 'completed', 200, '00000', 'Legacy LTTH', r1.turn_no, e_switch_id, 'v1', false);
+    INSERT INTO audit.client_request_outcomes(student_id, request_id, operation, status, http_status, result_code, detail, turn_no, enrollment_id, policy_code, has_request_params)
+    VALUES (stu, req9, 'register', 'rejected', 409, r2.result_code, r2.detail, t_switch_reject, NULL, 'v1', false);
+    INSERT INTO audit.client_request_outcomes(student_id, request_id, operation, status, http_status, result_code, detail, enrollment_id, has_request_params)
+    VALUES (stu, req10, 'cancel', 'completed', 204, '00000', 'Thành công', e_switch_id, false);
+
+    UPDATE audit.client_request_outcomes o
+    SET
+        has_request_params = true,
+        section_id = r.section_id,
+        lab_id = r.requested_lab_id,
+        existing_id = r.existing_id
+    FROM audit.registration_receipts r
+    WHERE o.has_request_params = false
+      AND o.operation = 'register'
+      AND o.turn_no IS NOT NULL
+      AND r.turn_no = o.turn_no
+      AND r.student_id = o.student_id;
+
+    UPDATE audit.client_request_outcomes o
+    SET
+        has_request_params = true,
+        target_enrollment_id = o.enrollment_id
+    WHERE o.has_request_params = false
+      AND o.operation = 'cancel'
+      AND o.enrollment_id IS NOT NULL;
+
+    SELECT * INTO STRICT o_row FROM audit.client_request_outcomes WHERE student_id = stu AND request_id = req8;
+    ASSERT o_row.has_request_params AND o_row.section_id = sec_ltth AND o_row.lab_id = lab1 AND o_row.existing_id IS NULL;
+    SELECT * INTO STRICT o_row FROM audit.client_request_outcomes WHERE student_id = stu AND request_id = req9;
+    ASSERT o_row.has_request_params AND o_row.section_id = sec_full AND o_row.lab_id IS NULL AND o_row.existing_id = e_switch_id;
+    SELECT * INTO STRICT o_row FROM audit.client_request_outcomes WHERE student_id = stu AND request_id = req10;
+    ASSERT o_row.has_request_params AND o_row.target_enrollment_id = e_switch_id;
+    SELECT * INTO STRICT o_row FROM audit.client_request_outcomes WHERE student_id = stu AND request_id = req7;
+    ASSERT NOT o_row.has_request_params;
+
+    -- Backfilled rows allow exact replay and reject parameter mismatches with P1024.
+    SELECT * INTO STRICT r2 FROM api.request_section(tok, sec_ltth, lab1, NULL, req8);
+    ASSERT r2.accepted AND r2.turn_no = r1.turn_no;
+    BEGIN
+        PERFORM * FROM api.request_section(tok, sec_ltth, lab2, NULL, req8);
+        RAISE EXCEPTION 'req8 đã backfill khác lab_id phải báo P1024';
+    EXCEPTION WHEN SQLSTATE 'P1024' THEN NULL; END;
+
+    SELECT * INTO STRICT r2 FROM api.request_section(tok, sec_full, NULL, e_switch_id, req9);
+    ASSERT NOT r2.accepted AND r2.turn_no = t_switch_reject;
+    BEGIN
+        PERFORM * FROM api.request_section(tok, sec_full, NULL, NULL, req9);
+        RAISE EXCEPTION 'req9 đã backfill khác existing_id phải báo P1024';
+    EXCEPTION WHEN SQLSTATE 'P1024' THEN NULL; END;
+
+    SELECT * INTO STRICT c1 FROM api.cancel_enrollment(tok, e_switch_id, req10);
+    ASSERT c1.accepted AND c1.result_code = '00000';
+    BEGIN
+        PERFORM * FROM api.cancel_enrollment(tok, e_switch_id + 1, req10);
+        RAISE EXCEPTION 'req10 đã backfill khác enrollment_id phải báo P1024';
+    EXCEPTION WHEN SQLSTATE 'P1024' THEN NULL; END;
+
+    RAISE NOTICE 'Đạt | M1.6/00010 request_id idempotency, từ chối tiền biên nhận, tương thích bản cũ và index';
 END $m1_6_recovery$;
 
 ROLLBACK;

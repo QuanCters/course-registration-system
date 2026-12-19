@@ -21,15 +21,18 @@ Frontend conventions for the Next.js (`web/`) service of `course-registration-sy
    - On Go `401`, the BFF clears the session cookie; browser `apiClient` clears `queryClient` cache, resets UI store, and redirects to `/login`.
 3. **Zustand vs TanStack Query boundary**:
    - TanStack Query owns all server state (`me`, `semesters`, `offerings`, `sections`, `enrollments/details`).
-   - Zustand owns only local UI state (`selectedSemesterId`, `selectedOfferingId`, `selectedSectionId`, `selectedLabId`, `lastReceipt`, `lastError`, `syncRecoveryStatus`, `syncRecoveryMessage`, `lastUncertainRequestId`, `lastUncertainOfferingId`).
-   - Search query `q` and pagination `page` live in URL search params (debounced search and page/filter transitions must clear `selectedOfferingId` so stale courses cannot be submitted).
+   - Zustand owns only local UI state (`selectedSemesterId`, `selectedOfferingId`, `selectedSectionId`, `selectedLabId`, `lastReceipt`, `lastError`, `syncRecoveryStatus`, `syncRecoveryMessage`, `lastUncertainRequestId`, `lastUncertainOfferingId`, `listsRefreshedAfterPoll`, `unresolvedRequests`).
+   - Search query `q` and pagination `page` live in URL search params; page navigation must never be overwritten by stale search debounce effects, search/filter transitions must clear `selectedOfferingId`, and stale offering cards stay locked during debounce.
 4. **Registration safety (M1.5 / M1.6)**:
    - `useRequestSectionMutation` and `useCancelEnrollmentMutation` MUST set `retry: false` and MUST NOT apply optimistic updates.
-   - `useSemestersQuery` must schedule a boundary timer (`opens_at`/`closes_at`) and allow focus refetch so open windows unlock automatically without F5, and error/receipt codes `P1001`/`P1014` must invalidate `semesters`.
+   - `useSemestersQuery` schedules a boundary timer (`opens_at`/`closes_at`) adjusted by HTTP `Date` server clock offset (`getServerNowMs`) and allows focus refetch so open windows unlock automatically without F5, and error/receipt codes `P1001`/`P1014` invalidate `semesters`.
+   - `SectionPicker` keeps submit buttons disabled until `enrollmentsQuery` finishes loading (`!isPending && isSuccess`) or when period/sync state blocks writes.
    - `useCancelEnrollmentMutation` receives the cancelled row's `{ enrollmentId, offeringId }` so cache invalidation updates that offering's `sections` even when another course is currently selected.
-   - Disable action buttons while mutations are `isPending` or while `syncRecoveryStatus` is `'syncing'` or `'sync_failed'`.
-   - On network failure, client `15s` abort (`network_uncertain`, holding timer through full body read), corrupted/truncated mutation JSON, `502`, BFF `12s` `504 gateway_timeout`, or `409 concurrency_conflict`, attach a per-attempt `request_id` (UUID) and poll `GET /api/v1/registrations/requests/:requestId` plus refetch `enrollments/details`, `sections`, and `offerings` — never auto-resend `POST /api/v1/registrations` or `POST /api/v1/registrations/cancel`, and never report `synced` until the request outcome is confirmed.
-5. **i18n & accessibility**:
+   - Distinguish `409 concurrency_conflict` (a definitively received PostgreSQL `40001` rollback: surface error banner and refresh lists without entering `sync_failed`) from uncertain network/gateway errors (`network_uncertain`, client `35s` mutation timeout holding timer through full body read, corrupted/truncated mutation JSON, `502`, BFF `28s` `504 gateway_timeout`).
+   - On uncertain errors, disable actions during `'syncing'` / `'sync_failed'`, attach per-attempt UUID `request_id`, and poll `GET /api/v1/registrations/requests/:requestId` plus refetch `enrollments/details`, `sections`, and `offerings` — never auto-resend `POST`, and never report `synced` until `found=true` is confirmed (including when clicking `"Kiểm tra lại kết quả"` manually, where `requireConfirmation` MUST remain `true` and `lastUncertainRequestId` MUST be preserved on `found=false`).
+   - Only offer `"Dừng chờ xác nhận"` after poll + list refetches complete (`listsRefreshedAfterPoll=true`); require `AlertDialog` confirmation, append the prior request to `"unresolvedRequests"` and transition to `"unresolved"` (never `"synced"`) keeping every unresolved `request_id` intact for sequential manual/focus verification without cancelling or re-sending POST, and transition to `"synced"` only after all queued requests confirm.
+5. **i18n & non-technical student copy**:
+   - Keep student-facing copy free of internal jargon (`database`, `PostgreSQL`, `BFF`, `HttpOnly`).
    - Default locale is `vi`; keep `web/src/locales/vi/*.json` and `web/src/locales/en/*.json` 100% key-synchronized (verified by `i18n.test.ts`).
    - Translate errors by stable backend error codes (`P1xxx`, `concurrency_conflict`, etc.) with fallback to server detail.
    - Use accessible Radix UI primitives (`Select`, `AlertDialog`) for interactive controls.

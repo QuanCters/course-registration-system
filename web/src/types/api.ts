@@ -150,4 +150,5 @@ export interface RegistrationRequestStatusResponse {
   status?: "completed" | "rejected";
   http_status?: number;
   receipt?: ReceiptResponse;
+  error?: ErrorResponse;
 }

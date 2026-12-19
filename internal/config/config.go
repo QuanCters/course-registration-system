@@ -8,31 +8,36 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
-	defaultDatabaseURL         = "postgres://reg_app:reg_app@localhost:5432/course_registration?sslmode=disable"
-	defaultAuthDatabaseURL     = "postgres://reg_auth:reg_auth@localhost:5432/course_registration?sslmode=disable"
-	defaultDBMaxConns          = "16"
-	defaultAuthDBMaxConns      = "2"
-	defaultMaxPasswordHashes   = "4"
-	defaultLoginRateLimitRPS   = "20"
-	defaultLoginRateLimitBurst = "40"
+	defaultDatabaseURL              = "postgres://reg_app:reg_app@localhost:5432/course_registration?sslmode=disable"
+	defaultAuthDatabaseURL          = "postgres://reg_auth:reg_auth@localhost:5432/course_registration?sslmode=disable"
+	defaultDBMaxConns               = "16"
+	defaultAuthDBMaxConns           = "2"
+	defaultMaxPasswordHashes        = "4"
+	defaultLoginRateLimitRPS        = "20"
+	defaultLoginRateLimitBurst      = "40"
+	defaultRegistrationWriteTimeout = "23s"
+	defaultHTTPWriteTimeout         = "25s"
 )
 
 type Config struct {
-	Address             string
-	GinMode             string
-	DatabaseURL         string
-	AuthDatabaseURL     string
-	DBMaxConns          int32
-	AuthDBMaxConns      int32
-	MaxPasswordHashes   int
-	LoginRateLimitRPS   float64
-	LoginRateLimitBurst int
-	TrustedProxyCIDRs   []string
+	Address                  string
+	GinMode                  string
+	DatabaseURL              string
+	AuthDatabaseURL          string
+	DBMaxConns               int32
+	AuthDBMaxConns           int32
+	MaxPasswordHashes        int
+	LoginRateLimitRPS        float64
+	LoginRateLimitBurst      int
+	RegistrationWriteTimeout time.Duration
+	HTTPWriteTimeout         time.Duration
+	TrustedProxyCIDRs        []string
 }
 
 // Load reads process environment variables. It does not read a .env file.
@@ -88,22 +93,34 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	registrationWriteTimeout, err := parsePositiveDuration("REGISTRATION_WRITE_TIMEOUT", defaultRegistrationWriteTimeout)
+	if err != nil {
+		return Config{}, err
+	}
+
+	httpWriteTimeout, err := parsePositiveDuration("HTTP_WRITE_TIMEOUT", defaultHTTPWriteTimeout)
+	if err != nil {
+		return Config{}, err
+	}
+
 	trustedProxyCIDRs, err := parseTrustedProxyCIDRs(envOrDefault("TRUSTED_PROXY_CIDRS", ""))
 	if err != nil {
 		return Config{}, err
 	}
 
 	return Config{
-		Address:             ":" + strconv.Itoa(port),
-		GinMode:             mode,
-		DatabaseURL:         databaseURL,
-		AuthDatabaseURL:     authDatabaseURL,
-		DBMaxConns:          dbMaxConns,
-		AuthDBMaxConns:      authDBMaxConns,
-		MaxPasswordHashes:   maxPasswordHashes,
-		LoginRateLimitRPS:   loginRateLimitRPS,
-		LoginRateLimitBurst: loginRateLimitBurst,
-		TrustedProxyCIDRs:   trustedProxyCIDRs,
+		Address:                  ":" + strconv.Itoa(port),
+		GinMode:                  mode,
+		DatabaseURL:              databaseURL,
+		AuthDatabaseURL:          authDatabaseURL,
+		DBMaxConns:               dbMaxConns,
+		AuthDBMaxConns:           authDBMaxConns,
+		MaxPasswordHashes:        maxPasswordHashes,
+		LoginRateLimitRPS:        loginRateLimitRPS,
+		LoginRateLimitBurst:      loginRateLimitBurst,
+		RegistrationWriteTimeout: registrationWriteTimeout,
+		HTTPWriteTimeout:         httpWriteTimeout,
+		TrustedProxyCIDRs:        trustedProxyCIDRs,
 	}, nil
 }
 
@@ -150,6 +167,14 @@ func envOrDefault(key, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func parsePositiveDuration(key, fallback string) (time.Duration, error) {
+	d, err := time.ParseDuration(strings.TrimSpace(envOrDefault(key, fallback)))
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("%s must be a positive duration", key)
+	}
+	return d, nil
 }
 
 func parseTrustedProxyCIDRs(raw string) ([]string, error) {

@@ -36,7 +36,7 @@ Chạy các lệnh sau tại thư mục gốc của dự án:
 ```bash
 make db-up          # Khởi động PostgreSQL 19 (tự chạy db/init/01_create_roles.sql khi tạo volume mới)
 make db-bootstrap   # Tạo idempotent các role reg_owner, reg_app, reg_auth (an toàn khi chạy lại)
-make migrate-up     # Áp dụng migration 00001..00009 lên MIGRATION_DATABASE_URL (reg_owner)
+- `make migrate-up     # Áp dụng migration 00001..00010 lên MIGRATION_DATABASE_URL (reg_owner)`
 make db-dev-seed    # Nạp dữ liệu mẫu phát triển idempotent (admin, sv01, sv02, DEV-251)
 go mod download
 make run            # Hoặc: make build && ./bin/api
@@ -80,6 +80,8 @@ Nhấn `Ctrl+C` hoặc gửi `SIGTERM` để tắt server; HTTP server chờ t�
 | `MAX_PASSWORD_HASHES` | `4` | Giới hạn đồng thời tác vụ Argon2id khi login (`int >= 1`) |
 | `LOGIN_RATE_LIMIT_RPS` | `20` | Tốc độ hồi token bucket theo IP cho `/api/v1/login` (`>= 0`; `0` để tắt) |
 | `LOGIN_RATE_LIMIT_BURST` | `40` | Dung lượng burst theo IP cho `/api/v1/login` (`>= 1` khi RPS `> 0`) |
+| `REGISTRATION_WRITE_TIMEOUT` | `23s` | Timeout context cho các API ghi đăng ký/hủy lớp |
+| `HTTP_WRITE_TIMEOUT` | `25s` | `http.Server.WriteTimeout` của Go API |
 | `TRUSTED_PROXY_CIDRS` | *(rỗng)* | Danh sách CIDR phân tách dấu phẩy được tin cậy cho `X-Forwarded-For` (`nil` khi rỗng) |
 
 ### Biến migration, bootstrap và test (ngoài `internal/config`)
@@ -110,8 +112,8 @@ Lỗi chuẩn từ handler, middleware và `NoRoute`/`NoMethod` dùng định d�
 
 ```bash
 make web-install    # Cài đặt phụ thuộc Next.js + Playwright qua pnpm
-make web-check      # Chạy eslint, tsc --noEmit, Vitest/RTL (30 test) và standalone next build
-make web-e2e        # Chạy Playwright full-stack (7 E2E spec) trên DB cô lập E2E_DB
+make web-check      # Chạy eslint, tsc --noEmit, Vitest/RTL (31 test) và standalone next build
+make web-e2e        # Chạy Playwright full-stack (8 E2E spec) trên DB cô lập E2E_DB
 make bench-bff      # Đo độ trễ Go trực tiếp vs Next.js BFF -> Go -> Postgres (scripts/bench_bff.mjs)
 ```
 

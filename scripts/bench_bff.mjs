@@ -132,13 +132,13 @@ async function main() {
     );
   });
 
-  // Serial write roundtrip (register + cancel) to avoid same-student duplicate conflict
+  // Serial write roundtrip (register + cancel) with per-attempt request_id matching M1.6/00010 flow
   const writeGo = await runPool(WRITE_ITERATIONS, 1, async () => {
     const reg = await assertOk(
       await fetch(`${GO_URL}/api/v1/registrations`, {
         method: "POST",
         headers: { ...goHeaders, "Content-Type": "application/json" },
-        body: JSON.stringify({ section_id: mathL02.section_id }),
+        body: JSON.stringify({ section_id: mathL02.section_id, request_id: crypto.randomUUID() }),
       }),
       "go register",
     );
@@ -147,7 +147,7 @@ async function main() {
       await fetch(`${GO_URL}/api/v1/registrations/cancel`, {
         method: "POST",
         headers: { ...goHeaders, "Content-Type": "application/json" },
-        body: JSON.stringify({ enrollment_id: receipt.enrollment_id }),
+        body: JSON.stringify({ enrollment_id: receipt.enrollment_id, request_id: crypto.randomUUID() }),
       }),
       "go cancel",
     );
@@ -158,7 +158,7 @@ async function main() {
       await fetch(`${BFF_URL}/api/v1/registrations`, {
         method: "POST",
         headers: { ...bffHeaders, "Content-Type": "application/json" },
-        body: JSON.stringify({ section_id: mathL02.section_id }),
+        body: JSON.stringify({ section_id: mathL02.section_id, request_id: crypto.randomUUID() }),
       }),
       "bff register",
     );
@@ -167,7 +167,7 @@ async function main() {
       await fetch(`${BFF_URL}/api/v1/registrations/cancel`, {
         method: "POST",
         headers: { ...bffHeaders, "Content-Type": "application/json" },
-        body: JSON.stringify({ enrollment_id: receipt.enrollment_id }),
+        body: JSON.stringify({ enrollment_id: receipt.enrollment_id, request_id: crypto.randomUUID() }),
       }),
       "bff cancel",
     );

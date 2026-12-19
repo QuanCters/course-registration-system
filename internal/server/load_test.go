@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"course-registration-system/internal/config"
 	"course-registration-system/internal/database"
 
 	"github.com/gin-gonic/gin"
@@ -69,25 +70,49 @@ func TestBurst(t *testing.T) {
 		t.Fatalf("fresh seed.sql benchmark database required (ready=%v): %v", ready, err)
 	}
 
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("load runtime config: %v", err)
+	}
+	if cfg.RegistrationWriteTimeout <= 0 {
+		t.Fatalf("invalid RegistrationWriteTimeout=%v", cfg.RegistrationWriteTimeout)
+	}
+
 	appStore := database.NewStore(appPool)
 	authStore := database.NewStore(authPool)
 
 	gin.SetMode(gin.ReleaseMode)
 	router := NewHandler(appStore, authStore, Options{
-		Logger:              slog.New(slog.NewTextHandler(io.Discard, nil)),
-		MaxPasswordHashes:   4,
-		LoginRateLimitRPS:   0,
-		LoginRateLimitBurst: 0,
+		Logger:                   slog.New(slog.NewTextHandler(io.Discard, nil)),
+		MaxPasswordHashes:        4,
+		LoginRateLimitRPS:        0,
+		LoginRateLimitBurst:      0,
+		RegistrationWriteTimeout: cfg.RegistrationWriteTimeout,
 	})
 
 	classes := n / 100
 	tokens := make([]string, n*2)
+	requestIDs := make([]string, n*2)
 	sessionRows := make([][]any, n*2)
 	for i := range tokens {
 		var rawToken [32]byte
 		if _, err := rand.Read(rawToken[:]); err != nil {
 			t.Fatal(err)
 		}
+		var rawReqID [16]byte
+		if _, err := rand.Read(rawReqID[:]); err != nil {
+			t.Fatal(err)
+		}
+		rawReqID[6] = (rawReqID[6] & 0x0f) | 0x40
+		rawReqID[8] = (rawReqID[8] & 0x3f) | 0x80
+		requestIDs[i] = fmt.Sprintf(
+			"%08x-%04x-%04x-%04x-%012x",
+			rawReqID[0:4],
+			rawReqID[4:6],
+			rawReqID[6:8],
+			rawReqID[8:10],
+			rawReqID[10:16],
+		)
 		digest := sha256.Sum256(rawToken[:])
 		tokens[i] = base64.RawURLEncoding.EncodeToString(rawToken[:])
 		sessionRows[i] = []any{digest[:], int64(1 + i), int64(1), time.Now().Add(time.Hour)}
@@ -137,7 +162,7 @@ func TestBurst(t *testing.T) {
 					sectionID = 651
 					labID = 451 + idx%3
 				}
-				body := fmt.Sprintf(`{"section_id":%d,"lab_id":%d}`, sectionID, labID)
+				body := fmt.Sprintf(`{"section_id":%d,"lab_id":%d,"request_id":%q}`, sectionID, labID, requestIDs[which*n+idx])
 				req := httptest.NewRequest(http.MethodPost, "/api/v1/registrations", strings.NewReader(body))
 				req.Header.Set("Content-Type", "application/json")
 				req.Header.Set("Authorization", "Bearer "+tokens[which*n+idx])
@@ -177,9 +202,10 @@ func TestBurst(t *testing.T) {
 		}
 
 		t.Logf(
-			"case=%s pool=%d n=%d p50=%v p95=%v p99=%v last=%v counts=%v drift=%d",
+			"case=%s pool=%d timeout=%v n=%d p50=%v p95=%v p99=%v last=%v counts=%v drift=%d",
 			scenario,
 			poolSize,
+			cfg.RegistrationWriteTimeout,
 			n,
 			durations[n/2-1],
 			durations[n*95/100-1],

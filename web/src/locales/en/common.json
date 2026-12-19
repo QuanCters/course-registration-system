@@ -1,7 +1,7 @@
 {
   "appTitle": "Course Registration System",
   "institution": "Online Course Registration Portal",
-  "footerNote": "BFF-protected session auth · Atomic PostgreSQL registration engine",
+  "footerNote": "Academic Registration Portal · Online course enrollment",
   "language": "Language",
   "languages": {
     "vi": "Tiếng Việt",

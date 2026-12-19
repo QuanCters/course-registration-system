@@ -71,13 +71,20 @@
   },
   "recovery": {
     "syncingTitle": "Response lost — verifying request outcome",
-    "syncingBody": "The app will never automatically retry your write request. Checking PostgreSQL for the final transaction outcome.",
-    "syncedTitle": "State synchronized from database",
+    "syncingBody": "The portal will never automatically retry your request. Checking the server for the final registration outcome.",
+    "syncedTitle": "Updated registration list",
     "syncedBody": "Verify your current enrollments and remaining seats below before taking your next action.",
     "failedTitle": "Unable to synchronize state",
-    "failedBody": "Connection is still interrupted. Registration controls stay locked; click Reload status once connected.",
+    "failedBody": "Connection is still interrupted. Registration controls stay locked; click Recheck request outcome once connected.",
+    "recheckAction": "Recheck request outcome",
+    "stopWaitingAction": "Stop waiting for confirmation",
+    "stopWaitingTitle": "Stop Waiting for Confirmation",
+    "stopWaitingDescription": "The outcome of your previous request has not been confirmed yet and may still be processed. Do you want to stop waiting and continue using the portal?",
+    "unresolvedTitle": "Previous request outcome is still unresolved",
+    "unresolvedMultipleTitle": "There are {count} previous requests with unconfirmed outcomes",
+    "unresolvedBody": "You may continue using the portal (note: stopping wait does not cancel the earlier request). Click Recheck request outcome to update once processed.",
     "failedNotRecordedTitle": "Could not confirm the outcome of the interrupted request",
-    "failedNotRecordedBody": "No persisted outcome was found for this request ID (it may have dropped before reaching the database or rolled back). Inspect the current lists below and click Reload status before trying again."
+    "failedNotRecordedBody": "No outcome has been recorded for your previous request yet (it may have dropped before reaching the server or been cancelled). Inspect the lists below or click Recheck request outcome before continuing."
   },
   "missingStudentProfile": "This account is not linked to a student profile."
 }

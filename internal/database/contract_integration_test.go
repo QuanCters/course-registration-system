@@ -84,8 +84,8 @@ func TestAPIContractMatchesMigrations(t *testing.T) {
 		}
 	}
 
-	if len(contract.functions) != 10 {
-		t.Fatalf("parsed sqlc contract function count = %d, want 10", len(contract.functions))
+	if len(contract.functions) != 9 {
+		t.Fatalf("parsed sqlc contract function count = %d, want 9", len(contract.functions))
 	}
 	for name, wantFn := range contract.functions {
 		proc, ok := procs[name]
@@ -124,7 +124,7 @@ func TestAPIContractMatchesMigrations(t *testing.T) {
 		"cancel_enrollment": {
 			name:       "cancel_enrollment",
 			args:       "p_digest bytea, p_enrollment bigint, p_request_id uuid",
-			returnType: "void",
+			returnType: "TABLE(accepted boolean, result_code text, detail text)",
 		},
 		"registration_request_status": {
 			name:       "registration_request_status",

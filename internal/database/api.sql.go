@@ -11,25 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const cancelEnrollment = `-- name: CancelEnrollment :exec
-SELECT api.cancel_enrollment(
-    $1::bytea,
-    $2::bigint,
-    $3::uuid
-)
-`
-
-type CancelEnrollmentParams struct {
-	TokenDigest  []byte
-	EnrollmentID int64
-	RequestID    pgtype.UUID
-}
-
-func (q *Queries) CancelEnrollment(ctx context.Context, arg CancelEnrollmentParams) error {
-	_, err := q.db.Exec(ctx, cancelEnrollment, arg.TokenDigest, arg.EnrollmentID, arg.RequestID)
-	return err
-}
-
 const cancelUnderfilled = `-- name: CancelUnderfilled :one
 SELECT api.cancel_underfilled(
     $1::bytea,

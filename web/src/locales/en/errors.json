@@ -22,7 +22,8 @@
   "P1021": "This section has been cancelled by the university.",
   "P1022": "Section is not eligible for cancellation.",
   "P1023": "Student profile not found.",
-  "concurrency_conflict": "Concurrent update conflict. Check the refreshed database state before proceeding.",
+  "P1024": "Request ID has already been used for a different action or selection.",
+  "concurrency_conflict": "High concurrent demand encountered. Please check the refreshed lists and try again.",
   "invalid_request": "Invalid request payload or parameters.",
   "unauthorized": "Your session is invalid or has expired.",
   "forbidden": "Your account is not permitted to perform this action.",
@@ -32,7 +33,7 @@
   "gateway_timeout": "Upstream service timed out before responding.",
   "bad_gateway": "Unable to reach the backend registration service.",
   "csrf_forbidden": "Invalid request origin (CSRF check failed).",
-  "network_uncertain": "Network error or timeout. Synchronizing actual state from database.",
+  "network_uncertain": "Network error or timeout. Checking for your latest registration status.",
   "internal_error": "Internal server error. Please try again later.",
   "route_not_found": "Requested route was not found.",
   "method_not_allowed": "HTTP method not allowed."

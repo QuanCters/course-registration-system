@@ -34,7 +34,7 @@ flowchart LR
 | `internal/handler` | HTTP DTOs, `DecodeStrictJSON`, `ParsePositiveID`, `HealthHandler`, `IAMHandler`, `SchedulingHandler`, `RegistrationHandler` | `entity`, `httpx`, `middleware`, `service` |
 | `internal/admin` | Self-contained admin endpoints (`POST /admin/users`, `PUT/DELETE /admin/users/:id/student`, `PUT /admin/users/:id/roles/:role`) | `entity`, `httpx`, `middleware` |
 | `internal/service` | Business validation (`> 0` IDs, non-blank reason), consumer-side `Store` interfaces, Argon2id hashing/verification with `MAX_PASSWORD_HASHES` semaphore + dummy hash | `entity`, `httpx`, `middleware` |
-| `internal/dao` | `IAMDAO`, `SchedulingDAO`, `RegistrationDAO`; calls 10 `sqlc` methods on `database.Querier` and 8 table-returning functions on `database.DBTX`; `40001` retry on safe reads & `cancel_underfilled` | `database`, `entity`, `httpx`, `middleware` |
+| `internal/dao` | `IAMDAO`, `SchedulingDAO`, `RegistrationDAO`; calls 9 `sqlc` methods on `database.Querier` and 9 table-returning functions on `database.DBTX`; `40001` retry on safe reads & `cancel_underfilled` | `database`, `entity`, `httpx`, `middleware` |
 | `internal/entity` | Distinct domain IDs (`UserID`, `AuthVersion`, `RoleCode`, `OfferingID`, `SectionID`, `LabID`, `SemesterID`, `EnrollmentID`, `StudentID`, `CourseID`), `ErrInvalidCredentials`, domain structs | stdlib only |
 | `internal/database` | `NewPool`, `Store` (`Queries()`, `DB()`, `Ping`, `WithTx`, `Close`), `sqlc`-generated `Queries` & models, contract/pool integration tests | `config` (in integration test) |
 | `internal/httpx` | `ErrorResponse`, sentinel errors (`ErrInvalidRequest`..`ErrRateLimited`), `WriteError`, `DecodeStrictJSON` (`8192` bytes), `ParsePositiveID`, `RetryOnSerializationConflict` | `gin`, `pgconn` |
@@ -64,14 +64,14 @@ Supporting top-level directories:
 
 ## 4. Database Access & Retry Policy
 
-- **Hybrid `sqlc` + `pgx` (`DBTX`)**: `sqlc v1.31.1` generates typed code for the 10 supported `api.*` functions from [db/sqlc/00_api_contract.sql](../db/sqlc/00_api_contract.sql) and [db/queries/api.sql](../db/queries/api.sql). The 8 `RETURNS TABLE(...)` / multi-row set-returning functions (`api.login_material`, `api.me`, `api.semesters`, `api.offerings`, `api.request_section`, `api.registration_request_status`, `api.my_enrollments`, `api.my_enrollment_details`) are queried directly via `database.DBTX` in `internal/dao/`.
+- **Hybrid `sqlc` + `pgx` (`DBTX`)**: `sqlc v1.31.1` generates typed code for the 9 supported `api.*` functions from [db/sqlc/00_api_contract.sql](../db/sqlc/00_api_contract.sql) and [db/queries/api.sql](../db/queries/api.sql). The 9 `RETURNS TABLE(...)` / multi-row set-returning functions (`api.login_material`, `api.me`, `api.semesters`, `api.offerings`, `api.request_section`, `api.cancel_enrollment`, `api.registration_request_status`, `api.my_enrollments`, `api.my_enrollment_details`) are queried directly via `database.DBTX` in `internal/dao/`.
 - **Retry on `40001` (`httpx.RetryOnSerializationConflict`)**:
   - Enabled (up to 3 attempts, 5–15ms jittered backoff) only for read queries (`IAMDAO.Me`, `SchedulingDAO.ListSemesters`, `SchedulingDAO.ListOfferings`, `SchedulingDAO.ListClassOptions`, `RegistrationDAO.GetRegistrationRequestStatus`, `RegistrationDAO.ListMyEnrollments`, `RegistrationDAO.ListMyEnrollmentDetails`, `RegistrationDAO.ListUnderfilledSections`, `RegistrationDAO.ListCorequisiteReviews`) and `RegistrationDAO.CancelUnderfilled`.
   - **Forbidden** on `RegistrationDAO.RequestSection` (`POST /api/v1/registrations`), `CancelEnrollment`, and `IAMDAO` auth calls to prevent duplicate turn numbers/receipts or ambiguous commits.
 
 ## 5. Deviations from the 2026-12-17 Design Spec
 
-The PostgreSQL schema, 11 initial `api.*` contracts (extended to 18 in `00007`–`00008`), dual pools, and HTTP behavior match the approved design. The following structural/naming changes occurred during implementation and the `2026-12-18` refactor:
+The PostgreSQL schema, 11 initial `api.*` contracts (extended to 18 in `00007`–`00008` and hardened for idempotency/outcomes in `00010`), dual pools, and HTTP behavior match the approved design. The following structural/naming changes occurred during implementation and the `2026-12-18` refactor:
 
 | Area | Approved Design (`2026-12-17`) | Actual Implementation |
 |---|---|---|

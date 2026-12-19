@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"course-registration-system/internal/config"
 	"course-registration-system/internal/database"
 	"course-registration-system/internal/handler"
 	"course-registration-system/internal/httpx"
@@ -877,15 +878,72 @@ func TestMilestone1AdminDiscoveryAndTrustedProxyIntegration(t *testing.T) {
 		t.Fatalf("other student must see found=false, got %d %s", w.Code, w.Body.String())
 	}
 
-	// Cancel with request_id + lookup + rejected P1005 receipt with request_id.
+	// Cancel with request_id + lookup + rejected double-cancel persistence + payload mismatch 409 + pre-receipt P1018/P1020 persistence.
 	cancelPayload := fmt.Sprintf(`{"enrollment_id":%d,"request_id":%q}`, *firstReg.EnrollmentID, reqCancelID)
 	if w := doJSONRequest(env.router, http.MethodPost, "/api/v1/registrations/cancel", cancelPayload, sv1Tok); w.Code != http.StatusNoContent {
 		t.Fatalf("cancel with request_id status=%d %s", w.Code, w.Body.String())
+	}
+	// Replaying identical cancel request_id returns 204 idempotently; reusing with different enrollment_id returns 409 P1024.
+	if w := doJSONRequest(env.router, http.MethodPost, "/api/v1/registrations/cancel", cancelPayload, sv1Tok); w.Code != http.StatusNoContent {
+		t.Fatalf("replay cancel with same payload status=%d %s", w.Code, w.Body.String())
+	}
+	if w := doJSONRequest(env.router, http.MethodPost, "/api/v1/registrations/cancel", fmt.Sprintf(`{"enrollment_id":%d,"request_id":%q}`, *firstReg.EnrollmentID+1, reqCancelID), sv1Tok); w.Code != http.StatusConflict || decodeJSON[httpx.ErrorResponse](t, w).Code != "P1024" {
+		t.Fatalf("mismatch cancel request_id expected 409 P1024, got %d %s", w.Code, w.Body.String())
 	}
 	w = doJSONRequest(env.router, http.MethodGet, "/api/v1/registrations/requests/"+reqCancelID, "", sv1Tok)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"operation":"cancel"`) || !strings.Contains(w.Body.String(), `"http_status":204`) {
 		t.Fatalf("cancel request status lookup mismatch: %d %s", w.Code, w.Body.String())
 	}
+
+	// Reusing register request_id with different section_id/lab_id returns 409 P1024.
+	if w := doJSONRequest(env.router, http.MethodPost, "/api/v1/registrations", fmt.Sprintf(`{"section_id":%d,"request_id":%q}`, secLTFullID, reqRegID), sv1Tok); w.Code != http.StatusConflict || decodeJSON[httpx.ErrorResponse](t, w).Code != "P1024" {
+		t.Fatalf("mismatch register request_id expected 409 P1024, got %d %s", w.Code, w.Body.String())
+	}
+
+	// Double-cancelling an already-cancelled enrollment persists rejected outcome for recovery.
+	const reqCancelRejectID = "42345678-1234-4234-8234-1234567890ab"
+	if w := doJSONRequest(env.router, http.MethodPost, "/api/v1/registrations/cancel", fmt.Sprintf(`{"enrollment_id":%d,"request_id":%q}`, *firstReg.EnrollmentID, reqCancelRejectID), sv1Tok); w.Code != http.StatusConflict || decodeJSON[httpx.ErrorResponse](t, w).Code != "P1018" {
+		t.Fatalf("double cancel expected 409 P1018, got %d %s", w.Code, w.Body.String())
+	}
+	w = doJSONRequest(env.router, http.MethodGet, "/api/v1/registrations/requests/"+reqCancelRejectID, "", sv1Tok)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status":"rejected"`) || !strings.Contains(w.Body.String(), `"code":"P1018"`) {
+		t.Fatalf("rejected cancel lookup mismatch: %d %s", w.Code, w.Body.String())
+	}
+
+	// Pre-receipt P1018 (switch lab missing existing_id) and P1020 (missing section) persist rejected outcomes.
+	const reqPreP1018ID = "52345678-1234-4234-8234-1234567890ab"
+	const reqPreP1020ID = "62345678-1234-4234-8234-1234567890ab"
+	if w := doJSONRequest(env.router, http.MethodPost, "/api/v1/registrations", fmt.Sprintf(`{"section_id":%d,"lab_id":%d,"request_id":%q}`, secLTTHID, lab1ID, reqPreP1018ID), sv1Tok); w.Code != http.StatusConflict || decodeJSON[httpx.ErrorResponse](t, w).Code != "P1018" {
+		t.Fatalf("pre-receipt switch without existing_id expected 409 P1018, got %d %s", w.Code, w.Body.String())
+	}
+	w = doJSONRequest(env.router, http.MethodGet, "/api/v1/registrations/requests/"+reqPreP1018ID, "", sv1Tok)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status":"rejected"`) || !strings.Contains(w.Body.String(), `"code":"P1018"`) {
+		t.Fatalf("pre-receipt P1018 lookup mismatch: %d %s", w.Code, w.Body.String())
+	}
+	if w := doJSONRequest(env.router, http.MethodPost, "/api/v1/registrations", fmt.Sprintf(`{"section_id":9999999,"request_id":%q}`, reqPreP1020ID), sv1Tok); w.Code != http.StatusConflict || decodeJSON[httpx.ErrorResponse](t, w).Code != "P1020" {
+		t.Fatalf("pre-receipt P1020 expected 409 P1020, got %d %s", w.Code, w.Body.String())
+	}
+	w = doJSONRequest(env.router, http.MethodGet, "/api/v1/registrations/requests/"+reqPreP1020ID, "", sv1Tok)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status":"rejected"`) || !strings.Contains(w.Body.String(), `"code":"P1020"`) {
+		t.Fatalf("pre-receipt P1020 lookup mismatch: %d %s", w.Code, w.Body.String())
+	}
+
+	// Rejected switch with existing_id & request_id persists P1006, replays idempotently, and detects existing_id mismatch (P1024).
+	const reqSwitchRejectID = "72345678-1234-4234-8234-1234567890ab"
+	switchRejectPayload := fmt.Sprintf(`{"section_id":%d,"lab_id":%d,"existing_id":%d,"request_id":%q}`, secLTTHID, lab1ID, *recTH2.EnrollmentID, reqSwitchRejectID)
+	w = doJSONRequest(env.router, http.MethodPost, "/api/v1/registrations", switchRejectPayload, sv1Tok)
+	if w.Code != http.StatusConflict || decodeJSON[ruleReceipt](t, w).ResultCode != "P1006" {
+		t.Fatalf("switch with request_id expected 409 P1006, got %d %s", w.Code, w.Body.String())
+	}
+	w = doJSONRequest(env.router, http.MethodPost, "/api/v1/registrations", switchRejectPayload, sv1Tok)
+	if w.Code != http.StatusConflict || decodeJSON[ruleReceipt](t, w).ResultCode != "P1006" {
+		t.Fatalf("replay switch with request_id expected 409 P1006, got %d %s", w.Code, w.Body.String())
+	}
+	w = doJSONRequest(env.router, http.MethodPost, "/api/v1/registrations", fmt.Sprintf(`{"section_id":%d,"lab_id":%d,"existing_id":%d,"request_id":%q}`, secLTTHID, lab1ID, *recTH2.EnrollmentID+1, reqSwitchRejectID), sv1Tok)
+	if w.Code != http.StatusConflict || decodeJSON[httpx.ErrorResponse](t, w).Code != "P1024" {
+		t.Fatalf("mismatch switch existing_id expected 409 P1024, got %d %s", w.Code, w.Body.String())
+	}
+
 	w = doJSONRequest(env.router, http.MethodPost, "/api/v1/registrations", fmt.Sprintf(`{"section_id":%d,"request_id":%q}`, secLTFullID, reqRejectID), sv1Tok)
 	if w.Code != http.StatusConflict {
 		t.Fatalf("expected 409 P1005, got %d %s", w.Code, w.Body.String())
@@ -917,4 +975,40 @@ func TestMilestone1AdminDiscoveryAndTrustedProxyIntegration(t *testing.T) {
 	}
 
 	env.assertZeroMismatches(ctx, t)
+
+	// 6. Verify config default timeout (23s) and Options.RegistrationWriteTimeout deadline enforcement against real PostgreSQL lock.
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	if cfg.RegistrationWriteTimeout != 23*time.Second || cfg.HTTPWriteTimeout != 25*time.Second {
+		t.Fatalf("unexpected default write timeouts: reg=%v http=%v", cfg.RegistrationWriteTimeout, cfg.HTTPWriteTimeout)
+	}
+
+	shortRouter := NewHandler(database.NewStore(env.appPool), database.NewStore(env.authPool), Options{
+		Logger:                   slog.New(slog.NewTextHandler(io.Discard, nil)),
+		MaxPasswordHashes:        4,
+		LoginRateLimitRPS:        0,
+		LoginRateLimitBurst:      0,
+		RegistrationWriteTimeout: 120 * time.Millisecond,
+	})
+	lockTx, err := env.ownerPool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin lock tx: %v", err)
+	}
+	defer func() { _ = lockTx.Rollback(ctx) }()
+	if _, err := lockTx.Exec(ctx, `SELECT id FROM scheduling.sections WHERE id = $1 FOR UPDATE`, secLTOpenID); err != nil {
+		t.Fatalf("lock section row: %v", err)
+	}
+	const reqTimeoutID = "82345678-1234-4234-8234-1234567890ab"
+	startWait := time.Now()
+	w = doJSONRequest(shortRouter, http.MethodPost, "/api/v1/registrations", fmt.Sprintf(`{"section_id":%d,"request_id":%q}`, secLTOpenID, reqTimeoutID), sv1Tok)
+	elapsed := time.Since(startWait)
+	if w.Code != http.StatusGatewayTimeout || decodeJSON[httpx.ErrorResponse](t, w).Code != "gateway_timeout" {
+		t.Fatalf("expected 504 gateway_timeout under lock, got %d %s", w.Code, w.Body.String())
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("expected 120ms registration timeout, took %v", elapsed)
+	}
+	_ = lockTx.Rollback(ctx)
 }

@@ -125,7 +125,8 @@ func TestRequestSection(t *testing.T) {
 				gotArgs = args
 				return fakeRow{
 					scanFn: func(dest ...any) error {
-						*dest[0].(*int64) = 42
+						turnNo := int64(42)
+						*dest[0].(**int64) = &turnNo
 						*dest[1].(*bool) = true
 						*dest[2].(*string) = "00000"
 						*dest[3].(*string) = "Thành công"
@@ -186,7 +187,8 @@ func TestRequestSection(t *testing.T) {
 				gotArgs = args
 				return fakeRow{
 					scanFn: func(dest ...any) error {
-						*dest[0].(*int64) = 43
+						turnNo := int64(43)
+						*dest[0].(**int64) = &turnNo
 						*dest[1].(*bool) = false
 						*dest[2].(*string) = "P1005"
 						*dest[3].(*string) = "Lớp đã đầy"
@@ -297,19 +299,76 @@ func TestRequestSection(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("null turn_no with result_code maps to 409 ErrorResponse", func(t *testing.T) {
+		token, _ := makeBearerToken(40)
+		db := &fakeDBTX{
+			queryRowFn: func(context.Context, string, ...any) pgx.Row {
+				return fakeRow{
+					scanFn: func(dest ...any) error {
+						*dest[0].(**int64) = nil
+						*dest[1].(*bool) = false
+						*dest[2].(*string) = "P1018"
+						*dest[3].(*string) = "Đổi nhóm phải gửi mã đăng ký đang giữ"
+						*dest[4].(**int64) = nil
+						*dest[5].(*pgtype.Text) = pgtype.Text{Valid: false}
+						return nil
+					},
+				}
+			},
+		}
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(&fakeQuerier{}, db))))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/registrations", bytes.NewBufferString(`{"section_id":201,"request_id":"11111111-1111-4111-8111-111111111111"}`))
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("status=%d, want 409 (%s)", rec.Code, rec.Body.String())
+		}
+		if errResp := decodeErrorBody(t, rec.Body.Bytes()); errResp.Code != "P1018" {
+			t.Fatalf("code=%q, want P1018", errResp.Code)
+		}
+	})
+
+	t.Run("write context timeout maps to 504 gateway_timeout", func(t *testing.T) {
+		token, _ := makeBearerToken(41)
+		db := &fakeDBTX{
+			queryRowFn: func(ctx context.Context, _ string, _ ...any) pgx.Row {
+				return fakeRow{scanFn: func(...any) error {
+					<-ctx.Done()
+					return ctx.Err()
+				}}
+			},
+		}
+		h := NewRegistrationHandlerWithTimeout(
+			service.NewRegistrationService(dao.NewRegistrationDAO(&fakeQuerier{}, db)),
+			15*time.Millisecond,
+		)
+		r := newRegistrationTestRouter(h)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/registrations", bytes.NewBufferString(`{"section_id":201}`))
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusGatewayTimeout {
+			t.Fatalf("status=%d, want 504 (%s)", rec.Code, rec.Body.String())
+		}
+		if errResp := decodeErrorBody(t, rec.Body.Bytes()); errResp.Code != "gateway_timeout" {
+			t.Fatalf("code=%q, want gateway_timeout", errResp.Code)
+		}
+	})
 }
 
 func TestCancelEnrollment(t *testing.T) {
 	t.Run("invalid enrollment_id returns 400", func(t *testing.T) {
 		token, _ := makeBearerToken(5)
 		called := false
-		q := &fakeQuerier{
-			cancelEnrollmentFn: func(context.Context, database.CancelEnrollmentParams) error {
+		db := &fakeDBTX{
+			queryRowFn: func(context.Context, string, ...any) pgx.Row {
 				called = true
-				return nil
+				return fakeRow{scanFn: func(...any) error { return nil }}
 			},
 		}
-		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(q, &fakeDBTX{}))))
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(&fakeQuerier{}, db))))
 
 		for _, body := range []string{`{"enrollment_id":0}`, `{"enrollment_id":-9}`, `{"enrollment_id":1,"extra":true}`, ``} {
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/registrations/cancel", bytes.NewBufferString(body))
@@ -328,14 +387,19 @@ func TestCancelEnrollment(t *testing.T) {
 
 	t.Run("success returns 204", func(t *testing.T) {
 		token, expectedDigest := makeBearerToken(6)
-		var gotParams database.CancelEnrollmentParams
-		q := &fakeQuerier{
-			cancelEnrollmentFn: func(_ context.Context, arg database.CancelEnrollmentParams) error {
-				gotParams = arg
-				return nil
+		var gotArgs []any
+		db := &fakeDBTX{
+			queryRowFn: func(_ context.Context, _ string, args ...any) pgx.Row {
+				gotArgs = args
+				return fakeRow{scanFn: func(dest ...any) error {
+					*dest[0].(*bool) = true
+					*dest[1].(*string) = "00000"
+					*dest[2].(*string) = "Thành công"
+					return nil
+				}}
 			},
 		}
-		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(q, &fakeDBTX{}))))
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(&fakeQuerier{}, db))))
 
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/registrations/cancel", bytes.NewBufferString(`{"enrollment_id":88}`))
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -348,34 +412,61 @@ func TestCancelEnrollment(t *testing.T) {
 		if rec.Body.Len() != 0 {
 			t.Fatalf("expected empty body for 204, got %q", rec.Body.String())
 		}
-		if !bytes.Equal(gotParams.TokenDigest, expectedDigest.Bytes()) || gotParams.EnrollmentID != 88 {
-			t.Fatalf("unexpected params: %+v", gotParams)
+		if len(gotArgs) != 3 || !bytes.Equal(gotArgs[0].([]byte), expectedDigest.Bytes()) || gotArgs[1].(int64) != 88 {
+			t.Fatalf("unexpected args: %+v", gotArgs)
 		}
 	})
 
-	t.Run("P1018 and 40001 return 409 without retry", func(t *testing.T) {
+	t.Run("rejected outcome and 40001 return 409 without retry", func(t *testing.T) {
 		token, _ := makeBearerToken(7)
-		for _, code := range []string{"P1018", "40001"} {
-			attempts := 0
-			q := &fakeQuerier{
-				cancelEnrollmentFn: func(context.Context, database.CancelEnrollmentParams) error {
-					attempts++
-					return &pgconn.PgError{Code: code, Message: "conflict"}
+		for _, tc := range []struct {
+			name     string
+			wantCode string
+			rowFn    func(dest ...any) error
+		}{
+			{
+				name:     "persisted rejection P1018",
+				wantCode: "P1018",
+				rowFn: func(dest ...any) error {
+					*dest[0].(*bool) = false
+					*dest[1].(*string) = "P1018"
+					*dest[2].(*string) = "Không có đăng ký phù hợp để hủy"
+					return nil
 				},
-			}
-			r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(q, &fakeDBTX{}))))
+			},
+			{
+				name:     "40001 error",
+				wantCode: "concurrency_conflict",
+				rowFn: func(...any) error {
+					return &pgconn.PgError{Code: "40001", Message: "conflict"}
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				attempts := 0
+				db := &fakeDBTX{
+					queryRowFn: func(context.Context, string, ...any) pgx.Row {
+						attempts++
+						return fakeRow{scanFn: tc.rowFn}
+					},
+				}
+				r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(&fakeQuerier{}, db))))
 
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/registrations/cancel", bytes.NewBufferString(`{"enrollment_id":88}`))
-			req.Header.Set("Authorization", "Bearer "+token)
-			rec := httptest.NewRecorder()
-			r.ServeHTTP(rec, req)
+				req := httptest.NewRequest(http.MethodPost, "/api/v1/registrations/cancel", bytes.NewBufferString(`{"enrollment_id":88}`))
+				req.Header.Set("Authorization", "Bearer "+token)
+				rec := httptest.NewRecorder()
+				r.ServeHTTP(rec, req)
 
-			if rec.Code != http.StatusConflict {
-				t.Fatalf("code=%s status = %d, want 409", code, rec.Code)
-			}
-			if attempts != 1 {
-				t.Fatalf("code=%s attempts = %d, want 1", code, attempts)
-			}
+				if rec.Code != http.StatusConflict {
+					t.Fatalf("status = %d, want 409 (%s)", rec.Code, rec.Body.String())
+				}
+				if attempts != 1 {
+					t.Fatalf("attempts = %d, want 1", attempts)
+				}
+				if errResp := decodeErrorBody(t, rec.Body.Bytes()); errResp.Code != tc.wantCode {
+					t.Fatalf("code=%q, want %q", errResp.Code, tc.wantCode)
+				}
+			})
 		}
 	})
 }
@@ -1018,13 +1109,7 @@ func TestRequestIDValidationAndStatusEndpoint(t *testing.T) {
 				return fakeRow{scanFn: func(...any) error { return nil }}
 			},
 		}
-		q := &fakeQuerier{
-			cancelEnrollmentFn: func(context.Context, database.CancelEnrollmentParams) error {
-				called = true
-				return nil
-			},
-		}
-		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(q, db))))
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(&fakeQuerier{}, db))))
 
 		req1 := httptest.NewRequest(http.MethodPost, "/api/v1/registrations", bytes.NewBufferString(`{"section_id":10,"request_id":"not-a-uuid"}`))
 		req1.Header.Set("Authorization", "Bearer "+token)
@@ -1114,6 +1199,41 @@ func TestRequestIDValidationAndStatusEndpoint(t *testing.T) {
 		}
 		if !found.Found || found.Operation != "register" || found.Status != "completed" || found.HTTPStatus != 200 || found.Receipt == nil || found.Receipt.TurnNo != 7 {
 			t.Fatalf("unexpected found response: %+v", found)
+		}
+	})
+
+	t.Run("GET /registrations/requests/:requestId returns error object for rejected outcome without receipt", func(t *testing.T) {
+		const reqID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+		db := &fakeDBTX{
+			queryRowFn: func(context.Context, string, ...any) pgx.Row {
+				return fakeRow{scanFn: func(dest ...any) error {
+					*dest[0].(*bool) = true
+					*dest[1].(*pgtype.Text) = pgtype.Text{String: "cancel", Valid: true}
+					*dest[2].(*pgtype.Text) = pgtype.Text{String: "rejected", Valid: true}
+					*dest[3].(*pgtype.Int2) = pgtype.Int2{Int16: 409, Valid: true}
+					*dest[4].(*pgtype.Text) = pgtype.Text{String: "P1018", Valid: true}
+					*dest[5].(*pgtype.Text) = pgtype.Text{String: "Không có đăng ký phù hợp để hủy", Valid: true}
+					*dest[6].(**int64) = nil
+					*dest[7].(**int64) = nil
+					*dest[8].(*pgtype.Text) = pgtype.Text{Valid: false}
+					return nil
+				}}
+			},
+		}
+		r := newRegistrationTestRouter(NewRegistrationHandler(service.NewRegistrationService(dao.NewRegistrationDAO(&fakeQuerier{}, db))))
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/registrations/requests/"+reqID, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var out registrationRequestStatusResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		if !out.Found || out.Operation != "cancel" || out.Status != "rejected" || out.HTTPStatus != 409 || out.Receipt != nil || out.Error == nil || out.Error.Code != "P1018" {
+			t.Fatalf("unexpected rejected status response: %+v", out)
 		}
 	})
 }

@@ -199,7 +199,7 @@ describe("Property tests: BFF security, allowlist, cookies, and i18n", () => {
 
   it("translates every P1xxx/transport code in vi/en and preserves unknown fallback", () => {
     const knownCodes = [
-      ...Array.from({ length: 23 }, (_, idx) => `P${1001 + idx}`),
+      ...Array.from({ length: 24 }, (_, idx) => `P${1001 + idx}`),
       "concurrency_conflict",
       "invalid_request",
       "unauthorized",

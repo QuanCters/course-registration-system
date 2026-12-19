@@ -124,7 +124,6 @@ type fakeQuerier struct {
 	openSessionFn         func(ctx context.Context, arg database.OpenSessionParams) (pgtype.Timestamptz, error)
 	logoutFn              func(ctx context.Context, tokenDigest []byte) error
 	classOptionsFn        func(ctx context.Context, arg database.ClassOptionsParams) ([]database.SchedulingRegistrationOption, error)
-	cancelEnrollmentFn    func(ctx context.Context, arg database.CancelEnrollmentParams) error
 	underfilledSectionsFn func(ctx context.Context, arg database.UnderfilledSectionsParams) ([]database.SchedulingUnderfilledSection, error)
 	reviewCorequisitesFn  func(ctx context.Context, arg database.ReviewCorequisitesParams) ([]database.RegistrationCorequisiteReview, error)
 	cancelUnderfilledFn   func(ctx context.Context, arg database.CancelUnderfilledParams) (int32, error)
@@ -149,13 +148,6 @@ func (q *fakeQuerier) ClassOptions(ctx context.Context, arg database.ClassOption
 		return nil, errors.New("unexpected ClassOptions call")
 	}
 	return q.classOptionsFn(ctx, arg)
-}
-
-func (q *fakeQuerier) CancelEnrollment(ctx context.Context, arg database.CancelEnrollmentParams) error {
-	if q.cancelEnrollmentFn == nil {
-		return errors.New("unexpected CancelEnrollment call")
-	}
-	return q.cancelEnrollmentFn(ctx, arg)
 }
 
 func (q *fakeQuerier) UnderfilledSections(ctx context.Context, arg database.UnderfilledSectionsParams) ([]database.SchedulingUnderfilledSection, error) {

@@ -8,13 +8,6 @@ SELECT api.open_session(
 -- name: Logout :exec
 SELECT api.logout(sqlc.arg(token_digest)::bytea);
 
--- name: CancelEnrollment :exec
-SELECT api.cancel_enrollment(
-    sqlc.arg(token_digest)::bytea,
-    sqlc.arg(enrollment_id)::bigint,
-    sqlc.narg(request_id)::uuid
-);
-
 -- name: ClassOptions :many
 SELECT
     offering_id,

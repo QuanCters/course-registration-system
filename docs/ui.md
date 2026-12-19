@@ -49,38 +49,42 @@ Implemented in [registration-workspace.tsx](../web/src/features/registration/reg
    - Displays the semester dropdown (`Select`), active period phase badge (`official`, `supplementary`, `adjustment`), and explicit permission badges (`can_register`, `can_switch`, `can_cancel`).
    - Includes a collapsible `<details>` table showing every configured period (`opens_at`, `closes_at`, computed `open`/`upcoming`/`closed` status badge).
 2. **[SyncRecoveryBanner](../web/src/features/registration/sync-recovery-banner.tsx) & [ReceiptBanner](../web/src/features/registration/receipt-banner.tsx)**:
-   - `SyncRecoveryBanner` surfaces explicit post-uncertainty state: `syncing` (locked UI, polling DB confirmation), `synced`, or `sync_failed` (distinguishing connection errors from `request_not_recorded` when `GET /api/v1/registrations/requests/:requestId` finds no outcome).
+   - `SyncRecoveryBanner` surfaces explicit post-uncertainty state: `syncing` (locked UI, polling confirmation), `synced` (only once confirmed), `sync_failed` (distinguishing connection errors from `request_not_recorded`), and `unresolved` (explicit opt-in after poll + list refresh complete via `"Dừng chờ xác nhận"` `AlertDialog`).
+   - Clicking primary `"Kiểm tra lại kết quả"` always enforces `requireConfirmation: true` and preserves `lastUncertainRequestId` if `found=false`; stopping wait unlocks controls without cancelling or re-sending the earlier POST while appending to `unresolvedRequests` for sequential manual/focus recheck across consecutive unresolved requests (showing count when `> 1` and only returning to `synced` once every queued request settles).
    - `ReceiptBanner` shows turn-numbered acceptance (`turn_no`, `enrollment_id`) or business rejection (`result_code`, `policy_code`) and clears stale banners on new mutations.
 3. **[OfferingList](../web/src/features/offerings/offering-list.tsx)** (`lg:col-span-5`):
-   - Search input debounced (`SEARCH_DEBOUNCE_MS = 300` ms) and synced with URL `?q=&page=`; changing search query or page clears `selectedOfferingId` so students cannot accidentally submit sections from a stale previous course.
+   - Search input debounced (`SEARCH_DEBOUNCE_MS = 300` ms) and synced with URL `?q=&page=`; search effect updates only when `searchQuery` actually changes (using `searchParamsRef`), so `handlePageChange(2)` is never overwritten back to page `1`. During `isSearchPending`, `OfferingList` shows loading state and clears `selectedOfferingId` so students cannot click stale pre-debounce offerings.
    - Displays `course_code` badge, `is_common` badge, `course_name`, credit pill (`#032b91`), section/remaining seat summary, and pagination (`OFFERINGS_PAGE_SIZE = 20`).
 4. **[SectionPicker](../web/src/features/offerings/section-picker.tsx) & [EnrollmentList](../web/src/features/enrollments/enrollment-list.tsx)** (`lg:col-span-7`):
    - `SectionPicker` renders `selectedOffering.courseCode — selectedOffering.courseName` (`data-testid="selected-offering-heading"`) above the section/lab options, lecture/lab remaining seats, combined `available_seats`, and per-option action button (`data-testid="submit-option-<section>-<lab>"`).
-   - Action buttons stay disabled when `!hasStudentProfile`, `enrollmentsUnavailable`, period permissions disallow `register`/`switch`, option equals current choice (`isCurrent`), a mutation `isPending`, or `syncRecoveryStatus` is `'syncing'`/`'sync_failed'`. When switching within an already-enrolled offering, the client passes `existing_id`.
+   - Action buttons stay disabled when `!hasStudentProfile`, `enrollmentsUnavailable` (including while `enrollmentsQuery` is `isPending` / `!isSuccess` or `isError`), period permissions disallow `register`/`switch`, option equals current choice (`isCurrent`), a mutation `isPending`, or `syncRecoveryStatus` is `'syncing'`/`'sync_failed'` (`'unresolved'` unlocks normal actions). When switching within an already-enrolled offering, the client passes `existing_id`.
    - `EnrollmentList` totals **active** credits against `activeSemester.effective_credit_limit`, renders `/Lock.svg` with disabled actions on `cancelled`/`closed` rows, lets active rows focus `SectionPicker` (`onSelectOffering`), and confirms cancellation via Radix `AlertDialog`, passing `{ enrollmentId, offeringId }` to the mutation so the cancelled course's section cache refreshes even when another course is currently selected.
 
 ## 5. State Ownership, BFF Boundary & Client Recovery
 
 ### State Boundaries
 - **TanStack Query** ([options.ts](../web/src/lib/query/options.ts), [keys.ts](../web/src/lib/query/keys.ts)): owns server state (`me`, `semesters`, `offerings`, `sections`, `enrollments/details`), wrapped in `Providers` ([providers.tsx](../web/src/app/providers.tsx)) which binds `onUnauthorized` to clear cache, reset store, and redirect to `/login`.
-- **Zustand** ([registration-ui-store.ts](../web/src/stores/registration-ui-store.ts)): owns local UI state only (`selectedSemesterId`, `selectedOfferingId`, `selectedSectionId`, `selectedLabId`, `lastReceipt`, `lastError`, `syncRecoveryStatus`, `syncRecoveryMessage`, `lastUncertainRequestId`, `lastUncertainOfferingId`).
+- **Zustand** ([registration-ui-store.ts](../web/src/stores/registration-ui-store.ts)): owns local UI state only (`selectedSemesterId`, `selectedOfferingId`, `selectedSectionId`, `selectedLabId`, `lastReceipt`, `lastError`, `syncRecoveryStatus`, `syncRecoveryMessage`, `lastUncertainRequestId`, `lastUncertainOfferingId`, `listsRefreshedAfterPoll`, `unresolvedRequest`).
 - **URL Search Params**: owns `q` and `page` for sharable/reloadable catalog filtering.
 
 ### Period Window Auto-Unlock & `request_id` Recovery
-- **Period boundary timer (`useSemestersQuery`)**: Global queries use `staleTime: 10_000` and `refetchOnWindowFocus: false`, while `useSemestersQuery` sets `refetchOnWindowFocus: true` and schedules a `window.setTimeout` via `getNextSemesterTransitionDelayMs` (`PERIOD_BOUNDARY_BUFFER_MS = 150`, `CLOCK_SKEW_GRACE_MS = 5_000`, `CLOCK_SKEW_RETRY_MS = 1_000`) to automatically invalidate `queryKeys.semesters` when `opens_at` or `closes_at` arrives without requiring F5. Receipt/error codes `P1001` and `P1014` also trigger immediate semester invalidation.
-- **No blind `synced` / timeout-safe body reads**:
+- **Period boundary timer & clock sync (`useSemestersQuery`)**: Global queries use `staleTime: 10_000` and `refetchOnWindowFocus: false`, while `useSemestersQuery` sets `refetchOnWindowFocus: true`, syncs `serverClockOffsetMs` from HTTP `Date` headers in `createApiClient`, and schedules a `window.setTimeout` via `getNextSemesterTransitionDelayMs` (`PERIOD_BOUNDARY_BUFFER_MS = 150`, `CLOCK_SKEW_GRACE_MS = 5_000`, `CLOCK_SKEW_RETRY_MS = 1_000`) to automatically invalidate `queryKeys.semesters` when server time crosses `opens_at` or `closes_at` without requiring F5. Receipt/error codes `P1001` and `P1014` also trigger immediate semester invalidation.
+- **No blind `synced` / configurable timeout-safe body reads**:
+  - Client timeout defaults: `15s` reads/login (`readTimeoutMs`), `35s` registration/cancel mutations (`CLIENT_MUTATION_TIMEOUT_MS` / `NEXT_PUBLIC_MUTATION_TIMEOUT_MS`), matched downstream with `32s` Nginx `proxy_read_timeout`, `28s` BFF `BFF_MUTATION_TIMEOUT_MS`, `25s` Go `HTTP_WRITE_TIMEOUT`, and `23s` Go `REGISTRATION_WRITE_TIMEOUT`.
+  - Strict schema checks (`isReceiptShape` checks `turn_no`, `accepted` boolean, `result_code`, `detail`, `enrollment_id`, `policy_code`; `isRequestStatusShape` validates status lookups).
+  - `409 concurrency_conflict` (definitive `40001` PostgreSQL rollback response received by browser) surfaces the conflict message and invalidates lists cleanly (`isUncertainNetwork: false`), whereas aborted reads, truncated mutation JSON, `502`, and `504` enter `request_id` recovery (`isUncertainNetwork: true`).
 
 ```mermaid
 sequenceDiagram
   participant UI as RegistrationWorkspace
-  participant Client as "createApiClient (15s)"
-  participant BFF as "Next.js BFF (12s)"
-  participant GoPG as "Go API + PostgreSQL"
+  participant Client as "createApiClient (35s mut)"
+  participant BFF as "Next.js BFF (28s mut)"
+  participant GoPG as "Go 23s/25s + PG"
 
   UI->>Client: "requestSection / cancelEnrollment (retry: false, uuid request_id)"
   Client->>BFF: "POST + X-CSRF-Protection: 1 + HttpOnly cookie"
   BFF->>GoPG: "Forward Bearer + request_id"
-  alt Connection drop, 15s body timeout, invalid JSON, 502/504, or 409 concurrency_conflict
+  alt Connection drop, timeout, invalid mutation OK JSON, or 502/504
     Client-->>UI: "ApiClientError (isUncertainNetwork: true)"
     UI->>UI: "Lock write buttons (syncRecoveryStatus = syncing)"
     loop "Up to 6 polls [0,200,400,800,1500,2000]ms"
@@ -89,9 +93,9 @@ sequenceDiagram
     end
     UI->>BFF: "Refetch enrollmentDetails, offerings, sections"
     alt found = true and refetches succeed
-      UI->>UI: "Update receipt / state -> status = synced"
-    else still missing or refetch failed
-      UI->>UI: "status = sync_failed (unlock manual Reload State, no POST retry)"
+      UI->>UI: "Apply receipt/error -> status = synced"
+    else found = false after poll + list refetch
+      UI->>UI: "status = sync_failed (Recheck or Stop Waiting AlertDialog -> unresolved)"
     end
   end
 ```
@@ -99,16 +103,16 @@ sequenceDiagram
 ### BFF Security Guards
 - **Cookies** ([cookie.ts](../web/src/lib/auth/cookie.ts)): validates 43-char base64url token format (`isValidSessionToken`); emits `Path=/; HttpOnly; SameSite=Lax`, naming `__Host-session` (`Secure`) by default or `cr_session` only when `AUTH_COOKIE_SECURE=false`.
 - **CSRF** ([csrf.ts](../web/src/lib/auth/csrf.ts)): all mutations require `Sec-Fetch-Site === "same-origin"` (if header present), `X-CSRF-Protection: 1`, and an `Origin` or `Referer` matching `APP_ORIGIN` (or `X-Forwarded-Host`/`X-Forwarded-Proto` only when `BFF_TRUST_PROXY=true` and `APP_ORIGIN` is unset).
-- **Allowlist & payload caps** ([bff-allowlist.ts](../web/src/lib/api/bff-allowlist.ts), [bff-proxy.ts](../web/src/lib/api/bff-proxy.ts)): permits only 9 student upstream routes (`me`, `semesters`, `semesters/:id/offerings`, `offerings/:id/sections`, `enrollments`, `enrollments/details`, `registrations`, `registrations/cancel`, `registrations/requests/:requestId`) with validated positive integers/UUIDs, `8192`-byte JSON cap (`413 payload_too_large`), `10s` login/read timeout, `12s` mutation timeout, and clears the browser cookie on upstream `401`.
+- **Allowlist & payload caps** ([bff-allowlist.ts](../web/src/lib/api/bff-allowlist.ts), [bff-proxy.ts](../web/src/lib/api/bff-proxy.ts)): permits only 9 student upstream routes (`me`, `semesters`, `semesters/:id/offerings`, `offerings/:id/sections`, `enrollments`, `enrollments/details`, `registrations`, `registrations/cancel`, `registrations/requests/:requestId`) with validated positive integers/UUIDs, `8192`-byte JSON cap (`413 payload_too_large`), `10s` login/read timeout, `28s` default mutation timeout (`BFF_MUTATION_TIMEOUT_MS`), wraps full `upstream.text()` body reading inside the same timeout/error `try/catch`, and clears the browser cookie on upstream `401`.
 
 ## 6. i18n & Frontend Verification
 
-- **Locales**: Vietnamese default (`web/src/locales/vi/*.json`) paired 1:1 with English (`web/src/locales/en/*.json`) across `common`, `auth`, `registration`, and `errors` (`translateErrorCode` maps `P1xxx` and HTTP/BFF error codes with server detail fallback).
+- **Locales**: Vietnamese default (`web/src/locales/vi/*.json`) paired 1:1 with English (`web/src/locales/en/*.json`) across `common`, `auth`, `registration`, and `errors` (`translateErrorCode` maps `P1xxx` including `P1024` and HTTP/BFF error codes with non-technical user-facing copy).
 - **Automated test coverage** (`make web-check` & `make web-e2e`):
-  - **Vitest / RTL** (5 files, 30 tests):
-    - [bff.test.ts](../web/src/lib/__tests__/bff.test.ts): BFF allowlist, CSRF origin/proxy checks, cookie hardening, timeouts, body limits, token redaction.
-    - [properties.test.ts](../web/src/lib/__tests__/properties.test.ts): property-based tests (with `fast-check`) over allowlist path safety and cookie/state invariants.
+  - **Vitest / RTL** (5 files, 32 tests):
+    - [bff.test.ts](../web/src/lib/__tests__/bff.test.ts): BFF allowlist, CSRF origin/proxy checks, cookie hardening, timeouts & mid-body `upstream.text()` stream/timeout errors, body limits, token redaction.
+    - [properties.test.ts](../web/src/lib/__tests__/properties.test.ts): property-based tests (with `fast-check`) over allowlist path safety, cookie/state invariants, and `P1001`–`P1024` translations.
     - [i18n.test.ts](../web/src/lib/i18n/__tests__/i18n.test.ts): `vi`/`en` locale key parity and error code translations.
-    - [properties.test.tsx](../web/src/features/__tests__/properties.test.tsx): enrollment credit sum/button state invariants and post-timeout recovery convergence without POST retry.
-    - [registration-flow.test.tsx](../web/src/features/__tests__/registration-flow.test.tsx): end-to-end UI interaction flows including period auto-unlock timer, `P1001`/`P1014` sync, truncated JSON/mid-body timeout handling, delayed `request_id` confirmation, cancel cache invalidation, and search/pagination selection reset.
-  - **Playwright E2E** ([registration.spec.ts](../web/e2e/registration.spec.ts), 7 specs against isolated `E2E_DB`): login/reload/logout session persistence (`HttpOnly`, empty Web Storage), concurrent dual-browser race for last seat, lab switch preserving active enrollment on rejection, MATH101 register + cancel roundtrip, network abort recovery without POST retry, timer-driven window unlock without F5, and delayed `request_id` recovery confirmation.
+    - [properties.test.tsx](../web/src/features/__tests__/properties.test.tsx): enrollment credit sum/button state invariants, separation of `409 concurrency_conflict` from uncertain network, and post-timeout recovery convergence without POST retry.
+    - [registration-flow.test.tsx](../web/src/features/__tests__/registration-flow.test.tsx): period auto-unlock timer (including client clock skew > 5s synced via `Date` header), `P1001`/`P1014` sync, truncated JSON/mid-body timeouts, receipt schema check, delayed `request_id` confirmation, manual recheck `requireConfirmation: true`, `"Dừng chờ xác nhận"` `AlertDialog` -> single & consecutive multi-request `unresolvedRequests` queue -> late confirmation, `page=2` preservation across search debounce, stale offering lock during debounce, `enrollmentsQuery.isPending` lock, cancel cache invalidation, and search selection reset.
+  - **Playwright E2E** ([registration.spec.ts](../web/e2e/registration.spec.ts), 8 specs against isolated `E2E_DB`): login/reload/logout session persistence (`HttpOnly`, empty Web Storage), concurrent dual-browser race for last seat, lab switch preserving active enrollment on rejection, MATH101 register + cancel roundtrip, network abort recovery without POST retry, timer-driven window unlock without F5, delayed `request_id` recovery confirmation, and manual recheck + `"Dừng chờ xác nhận"` `AlertDialog` -> `unresolved` -> late confirm flow.

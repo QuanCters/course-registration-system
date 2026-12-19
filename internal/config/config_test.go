@@ -28,6 +28,8 @@ func TestLoadDefaults(t *testing.T) {
 		"MAX_PASSWORD_HASHES",
 		"LOGIN_RATE_LIMIT_RPS",
 		"LOGIN_RATE_LIMIT_BURST",
+		"REGISTRATION_WRITE_TIMEOUT",
+		"HTTP_WRITE_TIMEOUT",
 		"TRUSTED_PROXY_CIDRS",
 		"MIGRATION_DATABASE_URL",
 	)
@@ -45,6 +47,8 @@ func TestLoadDefaults(t *testing.T) {
 		cfg.MaxPasswordHashes != 4 ||
 		cfg.LoginRateLimitRPS != 20 ||
 		cfg.LoginRateLimitBurst != 40 ||
+		cfg.RegistrationWriteTimeout.Seconds() != 23 ||
+		cfg.HTTPWriteTimeout.Seconds() != 25 ||
 		len(cfg.TrustedProxyCIDRs) != 0 {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
@@ -62,6 +66,8 @@ func TestLoadEnvironment(t *testing.T) {
 	t.Setenv("MAX_PASSWORD_HASHES", "8")
 	t.Setenv("LOGIN_RATE_LIMIT_RPS", "12.5")
 	t.Setenv("LOGIN_RATE_LIMIT_BURST", "25")
+	t.Setenv("REGISTRATION_WRITE_TIMEOUT", "30s")
+	t.Setenv("HTTP_WRITE_TIMEOUT", "35s")
 
 	cfg, err := Load()
 	if err != nil {
@@ -75,7 +81,9 @@ func TestLoadEnvironment(t *testing.T) {
 		cfg.AuthDBMaxConns != 4 ||
 		cfg.MaxPasswordHashes != 8 ||
 		cfg.LoginRateLimitRPS != 12.5 ||
-		cfg.LoginRateLimitBurst != 25 {
+		cfg.LoginRateLimitBurst != 25 ||
+		cfg.RegistrationWriteTimeout.Seconds() != 30 ||
+		cfg.HTTPWriteTimeout.Seconds() != 35 {
 		t.Fatalf("unexpected configuration: %+v", cfg)
 	}
 }
@@ -268,6 +276,23 @@ func TestLoadRejectsInvalidTrustedProxyCIDRs(t *testing.T) {
 			t.Setenv("TRUSTED_PROXY_CIDRS", raw)
 			if _, err := Load(); err == nil {
 				t.Fatalf("expected error for TRUSTED_PROXY_CIDRS=%q", raw)
+			}
+		})
+	}
+}
+
+func TestLoadRejectsInvalidWriteTimeouts(t *testing.T) {
+	for _, raw := range []string{"", "0s", "-5s", "not-a-duration"} {
+		t.Run("REGISTRATION_WRITE_TIMEOUT="+raw, func(t *testing.T) {
+			t.Setenv("REGISTRATION_WRITE_TIMEOUT", raw)
+			if _, err := Load(); err == nil {
+				t.Fatalf("expected error for REGISTRATION_WRITE_TIMEOUT=%q", raw)
+			}
+		})
+		t.Run("HTTP_WRITE_TIMEOUT="+raw, func(t *testing.T) {
+			t.Setenv("HTTP_WRITE_TIMEOUT", raw)
+			if _, err := Load(); err == nil {
+				t.Fatalf("expected error for HTTP_WRITE_TIMEOUT=%q", raw)
 			}
 		})
 	}

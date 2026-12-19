@@ -447,11 +447,11 @@ describe("Student login, registration flow, and M1.5 recovery", () => {
     expect(registrationPostCount).toBe(1);
     expect(screen.getByTestId("submit-option-201-302")).toBeDisabled();
 
-    // Now backend is healthy again -> manual reload-state unlocks after successful GET resync
+    // Now backend is healthy again -> manual recheck unlocks after successful GET resync + confirmation
     failResync = false;
-    fireEvent.click(screen.getByRole("button", { name: "Tải lại trạng thái" }));
+    fireEvent.click(screen.getByRole("button", { name: "Kiểm tra lại kết quả" }));
     await waitFor(() => {
-      expect(screen.getByText("Đã đồng bộ trạng thái mới nhất từ database")).toBeInTheDocument();
+      expect(screen.getByText("Đã cập nhật danh sách đăng ký")).toBeInTheDocument();
     });
     expect(screen.getByTestId("submit-option-201-302")).toBeEnabled();
     expect(registrationPostCount).toBe(1);
@@ -854,9 +854,338 @@ describe("Student login, registration flow, and M1.5 recovery", () => {
     const submitMath = await screen.findByTestId("submit-option-202-none");
     fireEvent.click(submitMath);
 
-    await waitFor(() => expect(screen.getByText("Đã đồng bộ trạng thái mới nhất từ database")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("Đã cập nhật danh sách đăng ký")).toBeInTheDocument());
     expect(statusLookupCalls).toBe(2);
     expect(screen.getByText(/Đăng ký thành công \(Lượt #42\)/)).toBeInTheDocument();
+  });
+
+  it("keeps request_id on manual recheck when unrecorded, supports stop-waiting AlertDialog -> unresolved -> late confirm, and validates P2 guards", async () => {
+    // 1) Incomplete receipt shape (missing boolean accepted) is rejected as network_uncertain
+    const badReceiptClient = createApiClient({
+      fetchImpl: vi.fn(async () => new Response(JSON.stringify({ turn_no: 1, result_code: "00000", detail: "ok" }), { status: 200 })),
+    });
+    await expect(badReceiptClient.requestSection({ section_id: 1 })).rejects.toMatchObject({
+      code: "network_uncertain",
+      isUncertainNetwork: true,
+    });
+
+    // 2) Full recovery manual recheck + stop-waiting -> unresolved -> late confirmation + P2 page=2 / debounce / pending-enrollments guards
+    replaceMock.mockClear();
+    let statusFound = false;
+    let statusLookupCalls = 0;
+    let postCalls = 0;
+    let enrollmentFetchResolved = false;
+    let resolveEnrollments!: (res: Response) => void;
+    const delayedEnrollmentsPromise = new Promise<Response>((resolve) => {
+      resolveEnrollments = resolve;
+    });
+
+    const multiPageOfferings: OfferingsResponse = {
+      items: Array.from({ length: 20 }, (_, i) => ({
+        offering_id: 100 + i,
+        semester_id: 1,
+        course_id: 10 + i,
+        course_code: i === 0 ? "CS101" : `C${100 + i}`,
+        course_name: i === 0 ? "Nhập môn Lập trình" : `Học phần ${i}`,
+        credits: 4,
+        is_common: true,
+        section_count: 1,
+        available_seats: 2,
+      })),
+      page: 1,
+      page_size: 20,
+      total: 40,
+    };
+
+    const serverClockDate = new Date(Date.now() - 120_000).toUTCString(); // simulates client clock 2 minutes fast
+    const opensInRealTime = new Date(Date.now() - 120_000 + 120).toISOString();
+    let semesterCalls = 0;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url === "/api/v1/me") {
+        return new Response(JSON.stringify(baseMe), { status: 200, headers: { Date: serverClockDate } });
+      }
+      if (url === "/api/v1/semesters") {
+        semesterCalls++;
+        return new Response(
+          JSON.stringify(
+            semesterCalls === 1
+              ? {
+                  items: [
+                    {
+                      ...makeSemesters().items[0],
+                      active_period: null,
+                      periods: [
+                        {
+                          period_id: 10,
+                          phase: "official",
+                          opens_at: opensInRealTime,
+                          closes_at: new Date(Date.now() + 3_600_000).toISOString(),
+                          can_register: true,
+                          can_switch: true,
+                          can_cancel: true,
+                        },
+                      ],
+                    },
+                  ],
+                }
+              : makeSemesters(),
+          ),
+          { status: 200, headers: { Date: serverClockDate } },
+        );
+      }
+      if (url.startsWith("/api/v1/semesters/1/offerings")) {
+        const parsed = new URL(url, "http://localhost");
+        const p = Number(parsed.searchParams.get("page") ?? "1");
+        return new Response(JSON.stringify({ ...multiPageOfferings, page: p }), { status: 200 });
+      }
+      if (url === "/api/v1/offerings/100/sections") {
+        return new Response(JSON.stringify(cs101Sections), { status: 200 });
+      }
+      if (url.startsWith("/api/v1/enrollments/details")) {
+        if (!enrollmentFetchResolved) {
+          return delayedEnrollmentsPromise;
+        }
+        return new Response(JSON.stringify({ items: [] }), { status: 200 });
+      }
+      if (url === "/api/v1/registrations" && method === "POST") {
+        postCalls++;
+        throw new DOMException("Timed out", "AbortError");
+      }
+      if (url.startsWith("/api/v1/registrations/requests/")) {
+        statusLookupCalls++;
+        const reqId = url.split("/").pop() ?? "";
+        if (!statusFound) {
+          return new Response(JSON.stringify({ request_id: reqId, found: false }), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify({
+            request_id: reqId,
+            found: true,
+            operation: "register",
+            status: "completed",
+            http_status: 200,
+            receipt: {
+              turn_no: 77,
+              accepted: true,
+              result_code: "00000",
+              detail: "Thành công",
+              enrollment_id: 955,
+              policy_code: "v1",
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      throw new Error(`Unexpected ${method} ${url}`);
+    });
+
+    const client = createApiClient({ fetchImpl: fetchMock });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    renderWithProviders(
+      <RegistrationWorkspace client={client} searchDebounceMs={40} recoveryPollDelaysMs={[0, 10]} />,
+      qc,
+      "vi",
+    );
+
+    // Client clock 2 minutes ahead syncs via HTTP Date header and unlocks after real server time passes
+    await waitFor(() => expect(screen.getByRole("button", { name: /CS101/ })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /CS101/ }));
+    // While enrollments/details is still pending, submit button stays disabled
+    expect(await screen.findByTestId("submit-option-201-302")).toBeDisabled();
+
+    enrollmentFetchResolved = true;
+    resolveEnrollments(new Response(JSON.stringify({ items: [] }), { status: 200 }));
+
+    await waitFor(() => expect(screen.getByTestId("submit-option-201-302")).toBeEnabled(), {
+      timeout: 2000,
+    });
+
+    // Trigger page 2 change and verify search debounce effect does NOT overwrite page=2 back to page=1
+    fireEvent.click(screen.getByRole("button", { name: "Sau" }));
+    await waitFor(() => expect(replaceMock).toHaveBeenCalledWith("/registration?page=2"));
+    await new Promise((r) => setTimeout(r, 80));
+    expect(replaceMock).not.toHaveBeenCalledWith("/registration");
+
+    // Re-select CS101 on page list & test debounce locks stale view briefly before resolving
+    fireEvent.change(screen.getByLabelText("Tìm theo mã môn hoặc tên môn..."), { target: { value: "CS" } });
+    expect(screen.queryByTestId("selected-offering-heading")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: /CS101/ })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /CS101/ }));
+    await waitFor(() => expect(screen.getByTestId("submit-option-201-302")).toBeEnabled());
+
+    // Trigger timeout -> sync_failed with listsRefreshedAfterPoll=true -> shows BOTH Recheck and Stop-waiting
+    fireEvent.click(screen.getByTestId("submit-option-201-302"));
+    await waitFor(() =>
+      expect(screen.getByText("Chưa xác nhận được kết quả xử lý của yêu cầu vừa gửi")).toBeInTheDocument(),
+    );
+    const savedReqId = useRegistrationUIStore.getState().lastUncertainRequestId;
+    expect(savedReqId).toBeTruthy();
+
+    // Manual recheck with found=false MUST NOT mark synced and MUST keep lastUncertainRequestId
+    const beforeRecheckLookups = statusLookupCalls;
+    fireEvent.click(screen.getByRole("button", { name: "Kiểm tra lại kết quả" }));
+    await waitFor(() => {
+      expect(statusLookupCalls).toBeGreaterThanOrEqual(beforeRecheckLookups + 2);
+      expect(useRegistrationUIStore.getState().syncRecoveryStatus).toBe("sync_failed");
+    });
+    expect(screen.queryByText("Đã cập nhật danh sách đăng ký")).not.toBeInTheDocument();
+    expect(useRegistrationUIStore.getState().lastUncertainRequestId).toBe(savedReqId);
+
+    // Secondary button: Stop waiting opens AlertDialog with exact confirmation wording
+    fireEvent.click(screen.getByRole("button", { name: "Dừng chờ xác nhận" }));
+    expect(
+      await screen.findByText(
+        "Hệ thống chưa xác định được kết quả của yêu cầu trước. Yêu cầu này vẫn có thể được xử lý. Bạn có muốn dừng chờ và tiếp tục sử dụng hệ thống không?",
+      ),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Xác nhận" }));
+
+    await waitFor(() =>
+      expect(screen.getByText("Đang có yêu cầu trước chưa xác định kết quả")).toBeInTheDocument(),
+    );
+    expect(useRegistrationUIStore.getState().syncRecoveryStatus).toBe("unresolved");
+    expect(useRegistrationUIStore.getState().unresolvedRequests.map((entry) => entry.requestId)).toEqual([
+      savedReqId,
+    ]);
+    expect(screen.getByTestId("submit-option-201-302")).toBeEnabled();
+    expect(postCalls).toBe(1);
+
+    // Later resolution: clicking recheck when backend now has outcome transitions unresolved -> synced cleanly
+    statusFound = true;
+    fireEvent.click(screen.getByRole("button", { name: "Kiểm tra lại kết quả" }));
+    await waitFor(() => expect(screen.getByText("Đã cập nhật danh sách đăng ký")).toBeInTheDocument());
+    expect(screen.getByText(/Đăng ký thành công \(Lượt #77\)/)).toBeInTheDocument();
+    expect(useRegistrationUIStore.getState().unresolvedRequests).toEqual([]);
+    expect(postCalls).toBe(1);
+  });
+
+  it("tracks multiple consecutive unresolved requests without dropping earlier entries until all settle", async () => {
+    const confirmedIds = new Set<string>();
+    const postedIds: string[] = [];
+    let failSecondPost = true;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url === "/api/v1/me") return new Response(JSON.stringify(baseMe), { status: 200 });
+      if (url === "/api/v1/semesters") return new Response(JSON.stringify(makeSemesters()), { status: 200 });
+      if (url.startsWith("/api/v1/semesters/1/offerings")) {
+        return new Response(JSON.stringify(baseOfferings), { status: 200 });
+      }
+      if (url === "/api/v1/offerings/100/sections") {
+        return new Response(JSON.stringify(cs101Sections), { status: 200 });
+      }
+      if (url.startsWith("/api/v1/enrollments/details")) {
+        return new Response(JSON.stringify({ items: [] }), { status: 200 });
+      }
+      if (url === "/api/v1/registrations" && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { request_id: string };
+        postedIds.push(body.request_id);
+        if (postedIds.length <= 2 && failSecondPost) {
+          throw new DOMException("Timed out", "AbortError");
+        }
+        return new Response(
+          JSON.stringify({
+            turn_no: 90,
+            accepted: true,
+            result_code: "00000",
+            detail: "OK",
+            enrollment_id: 901,
+            policy_code: "P-V1",
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith("/api/v1/registrations/requests/")) {
+        const reqId = url.split("/").pop() ?? "";
+        if (confirmedIds.has(reqId)) {
+          return new Response(
+            JSON.stringify({
+              request_id: reqId,
+              found: true,
+              operation: "register",
+              status: "completed",
+              http_status: 200,
+              receipt: {
+                turn_no: reqId === postedIds[0] ? 71 : 72,
+                accepted: true,
+                result_code: "00000",
+                detail: "Thành công",
+                enrollment_id: reqId === postedIds[0] ? 701 : 702,
+                policy_code: "P-V1",
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ request_id: reqId, found: false }), { status: 200 });
+      }
+      throw new Error(`Unexpected ${method} ${url}`);
+    });
+
+    const client = createApiClient({ fetchImpl: fetchMock });
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    renderWithProviders(
+      <RegistrationWorkspace client={client} searchDebounceMs={0} recoveryPollDelaysMs={[0, 10]} />,
+      qc,
+      "vi",
+    );
+
+    await waitFor(() => expect(screen.getByRole("button", { name: /CS101/ })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /CS101/ }));
+
+    // 1st interrupted POST -> Stop waiting -> unresolved #1
+    fireEvent.click(await screen.findByTestId("submit-option-201-302"));
+    await waitFor(() =>
+      expect(screen.getByText("Chưa xác nhận được kết quả xử lý của yêu cầu vừa gửi")).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Dừng chờ xác nhận" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Xác nhận" }));
+    await waitFor(() =>
+      expect(screen.getByText("Đang có yêu cầu trước chưa xác định kết quả")).toBeInTheDocument(),
+    );
+
+    // 2nd interrupted POST while 1st is unresolved -> Stop waiting -> 2 unresolved requests kept
+    fireEvent.click(screen.getByTestId("submit-option-201-302"));
+    await waitFor(() =>
+      expect(screen.getByText("Chưa xác nhận được kết quả xử lý của yêu cầu vừa gửi")).toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Dừng chờ xác nhận" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Xác nhận" }));
+    await waitFor(() =>
+      expect(screen.getByText("Đang có 2 yêu cầu trước chưa xác định kết quả")).toBeInTheDocument(),
+    );
+    expect(postedIds).toHaveLength(2);
+    expect(useRegistrationUIStore.getState().unresolvedRequests.map((entry) => entry.requestId)).toEqual([
+      postedIds[0],
+      postedIds[1],
+    ]);
+
+    // 3rd POST succeeds while 2 prior requests remain unresolved -> still keeps banner & both IDs!
+    failSecondPost = false;
+    fireEvent.click(screen.getByTestId("submit-option-201-302"));
+    await waitFor(() => expect(screen.getByText(/Đăng ký thành công \(Lượt #90\)/)).toBeInTheDocument());
+    expect(screen.getByText("Đang có 2 yêu cầu trước chưa xác định kết quả")).toBeInTheDocument();
+
+    // Only req1 settles on first recheck -> removes req1, stays unresolved with 1 item remaining (never fake synced!)
+    confirmedIds.add(postedIds[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Kiểm tra lại kết quả" }));
+    await waitFor(() =>
+      expect(screen.getByText("Đang có yêu cầu trước chưa xác định kết quả")).toBeInTheDocument(),
+    );
+    expect(screen.queryByText("Đã cập nhật danh sách đăng ký")).not.toBeInTheDocument();
+    expect(useRegistrationUIStore.getState().unresolvedRequests.map((entry) => entry.requestId)).toEqual([
+      postedIds[1],
+    ]);
+
+    // Remaining req2 settles on next focus check -> clears all unresolved requests and shows synced
+    confirmedIds.add(postedIds[1]);
+    fireEvent(window, new Event("focus"));
+    await waitFor(() => expect(screen.getByText("Đã cập nhật danh sách đăng ký")).toBeInTheDocument());
+    expect(useRegistrationUIStore.getState().unresolvedRequests).toEqual([]);
   });
 
   it("enters sync_failed without false synced message when request_id remains unrecorded", async () => {
@@ -891,7 +1220,7 @@ describe("Student login, registration flow, and M1.5 recovery", () => {
     await waitFor(() =>
       expect(screen.getByText("Chưa xác nhận được kết quả xử lý của yêu cầu vừa gửi")).toBeInTheDocument(),
     );
-    expect(screen.queryByText("Đã đồng bộ trạng thái mới nhất từ database")).not.toBeInTheDocument();
+    expect(screen.queryByText("Đã cập nhật danh sách đăng ký")).not.toBeInTheDocument();
     expect(screen.getByTestId("submit-option-201-302")).toBeDisabled();
   });
 });

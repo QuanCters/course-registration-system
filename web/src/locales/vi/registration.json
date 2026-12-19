@@ -71,13 +71,20 @@
   },
   "recovery": {
     "syncingTitle": "Mất phản hồi từ máy chủ — đang xác minh kết quả yêu cầu",
-    "syncingBody": "Hệ thống không tự gửi lại yêu cầu để tránh thao tác trùng. Đang tra cứu kết quả giao dịch trong database.",
-    "syncedTitle": "Đã đồng bộ trạng thái mới nhất từ database",
+    "syncingBody": "Hệ thống không tự gửi lại yêu cầu để tránh thao tác trùng. Đang kiểm tra kết quả đăng ký từ máy chủ.",
+    "syncedTitle": "Đã cập nhật danh sách đăng ký",
     "syncedBody": "Hãy kiểm tra lại danh sách đã đăng ký và số chỗ còn trống bên dưới trước khi thực hiện thao tác tiếp theo.",
     "failedTitle": "Chưa thể đồng bộ lại trạng thái",
-    "failedBody": "Kết nối vẫn gián đoạn. Các nút đăng ký tạm khóa để bảo vệ dữ liệu; hãy bấm Tải lại trạng thái khi mạng ổn định.",
+    "failedBody": "Kết nối vẫn gián đoạn. Các nút đăng ký tạm khóa để bảo vệ dữ liệu; hãy bấm Kiểm tra lại kết quả khi mạng ổn định.",
+    "recheckAction": "Kiểm tra lại kết quả",
+    "stopWaitingAction": "Dừng chờ xác nhận",
+    "stopWaitingTitle": "Dừng chờ xác nhận kết quả",
+    "stopWaitingDescription": "Hệ thống chưa xác định được kết quả của yêu cầu trước. Yêu cầu này vẫn có thể được xử lý. Bạn có muốn dừng chờ và tiếp tục sử dụng hệ thống không?",
+    "unresolvedTitle": "Đang có yêu cầu trước chưa xác định kết quả",
+    "unresolvedMultipleTitle": "Đang có {count} yêu cầu trước chưa xác định kết quả",
+    "unresolvedBody": "Bạn đã chọn tiếp tục thao tác (lưu ý: dừng chờ không hủy yêu cầu trước đó). Hãy bấm Kiểm tra lại kết quả để đồng bộ ngay khi máy chủ phản hồi.",
     "failedNotRecordedTitle": "Chưa xác nhận được kết quả xử lý của yêu cầu vừa gửi",
-    "failedNotRecordedBody": "Máy chủ chưa ghi nhận biên nhận cho mã yêu cầu này (có thể yêu cầu bị rớt trước khi tới database hoặc đã hủy bỏ). Hãy kiểm tra danh sách bên dưới và bấm Tải lại trạng thái trước khi thao tác tiếp."
+    "failedNotRecordedBody": "Máy chủ chưa ghi nhận kết quả cho yêu cầu vừa gửi (có thể yêu cầu bị rớt trước khi tới máy chủ hoặc đã bị hủy). Hãy kiểm tra danh sách bên dưới hoặc bấm Kiểm tra lại kết quả trước khi thao tác tiếp."
   },
   "missingStudentProfile": "Tài khoản hiện tại chưa được liên kết hồ sơ sinh viên."
 }

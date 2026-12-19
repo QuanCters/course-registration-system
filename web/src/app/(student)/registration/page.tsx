@@ -1,6 +1,7 @@
 import React, { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { RegistrationWorkspace } from "@/features/registration/registration-workspace";
+import { DEFAULT_BROWSER_MUTATION_TIMEOUT_MS, parsePositiveTimeoutMs } from "@/lib/api/timeout";
 import { getServerSessionToken } from "@/lib/auth/server-session";
 
 export const dynamic = "force-dynamic";
@@ -33,9 +34,14 @@ export default async function RegistrationPage(): Promise<React.JSX.Element> {
     redirect("/login");
   }
 
+  const mutationTimeoutMs = parsePositiveTimeoutMs(
+    process.env.CLIENT_MUTATION_TIMEOUT_MS ?? process.env.NEXT_PUBLIC_MUTATION_TIMEOUT_MS,
+    DEFAULT_BROWSER_MUTATION_TIMEOUT_MS,
+  );
+
   return (
     <Suspense fallback={<div className="p-6 text-sm text-slate-600">Đang tải dữ liệu...</div>}>
-      <RegistrationWorkspace />
+      <RegistrationWorkspace mutationTimeoutMs={mutationTimeoutMs} />
     </Suspense>
   );
 }

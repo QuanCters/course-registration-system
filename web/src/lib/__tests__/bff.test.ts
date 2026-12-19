@@ -394,5 +394,34 @@ describe("BFF login, logout, and proxy handlers", () => {
     });
     expect(res502.status).toBe(502);
     expect(await res502.json()).toMatchObject({ code: "bad_gateway" });
+
+    // Mid-body read AbortError/TimeoutError -> 504 gateway_timeout, stream drop -> 502 bad_gateway
+    const midBodyTimeout = vi.fn().mockResolvedValueOnce({
+      status: 200,
+      headers: new Headers({ "Content-Type": "application/json" }),
+      text: async () => {
+        throw new DOMException("aborted", "TimeoutError");
+      },
+    } as unknown as Response);
+    const resMidTimeout = await handleProxy(makeProxyReq(), ["registrations"], {
+      fetchImpl: midBodyTimeout,
+      env: { APP_ORIGIN: "http://127.0.0.1:3000", AUTH_COOKIE_SECURE: "false" },
+    });
+    expect(resMidTimeout.status).toBe(504);
+    expect(await resMidTimeout.json()).toMatchObject({ code: "gateway_timeout" });
+
+    const midBodyDrop = vi.fn().mockResolvedValueOnce({
+      status: 200,
+      headers: new Headers({ "Content-Type": "application/json" }),
+      text: async () => {
+        throw new TypeError("stream terminated");
+      },
+    } as unknown as Response);
+    const resMidDrop = await handleProxy(makeProxyReq(), ["registrations"], {
+      fetchImpl: midBodyDrop,
+      env: { APP_ORIGIN: "http://127.0.0.1:3000", AUTH_COOKIE_SECURE: "false" },
+    });
+    expect(resMidDrop.status).toBe(502);
+    expect(await resMidDrop.json()).toMatchObject({ code: "bad_gateway" });
   });
 });

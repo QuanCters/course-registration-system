@@ -10,6 +10,7 @@ import (
 	"course-registration-system/internal/httpx"
 	"course-registration-system/internal/middleware"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -17,6 +18,7 @@ const (
 	retryMaxAttempts = 3
 
 	requestSectionSQL            = `SELECT turn_no, accepted, result_code, detail, enrollment_id, policy_code FROM api.request_section($1, $2, $3, $4, $5)`
+	cancelEnrollmentSQL          = `SELECT accepted, result_code, detail FROM api.cancel_enrollment($1, $2, $3)`
 	registrationRequestStatusSQL = `SELECT found, operation, status, http_status, result_code, detail, turn_no, enrollment_id, policy_code FROM api.registration_request_status($1, $2)`
 	myEnrollmentsSQL             = `SELECT enrollment_id, offering_id, section_id, lab_id, credits, status FROM api.my_enrollments($1, $2)`
 	myEnrollmentDetailsSQL       = `SELECT enrollment_id, offering_id, course_id, course_code, course_name, section_id, section_code, lab_id, lab_code, credits, status FROM api.my_enrollment_details($1, $2)`
@@ -44,7 +46,7 @@ func (d *RegistrationDAO) RequestSection(ctx context.Context, digest middleware.
 	}
 
 	var (
-		turnNo       int64
+		turnNo       *int64
 		accepted     bool
 		resultCode   string
 		detail       string
@@ -64,8 +66,15 @@ func (d *RegistrationDAO) RequestSection(ctx context.Context, digest middleware.
 		return entity.Receipt{}, fmt.Errorf("request section: %w", err)
 	}
 
+	if turnNo == nil {
+		return entity.Receipt{}, fmt.Errorf("request section: %w", &pgconn.PgError{
+			Code:    resultCode,
+			Message: detail,
+		})
+	}
+
 	return entity.Receipt{
-		TurnNo:       turnNo,
+		TurnNo:       *turnNo,
 		Accepted:     accepted,
 		ResultCode:   resultCode,
 		Detail:       detail,
@@ -80,12 +89,25 @@ func (d *RegistrationDAO) CancelEnrollment(ctx context.Context, digest middlewar
 	if err != nil {
 		return fmt.Errorf("cancel enrollment: %w", err)
 	}
-	if err := d.q.CancelEnrollment(ctx, database.CancelEnrollmentParams{
-		TokenDigest:  digest.Bytes(),
-		EnrollmentID: int64(input.EnrollmentID),
-		RequestID:    requestIDArg,
-	}); err != nil {
+
+	var (
+		accepted   bool
+		resultCode string
+		detail     string
+	)
+	err = d.db.QueryRow(ctx, cancelEnrollmentSQL, digest.Bytes(), int64(input.EnrollmentID), requestIDArg).Scan(
+		&accepted,
+		&resultCode,
+		&detail,
+	)
+	if err != nil {
 		return fmt.Errorf("cancel enrollment: %w", err)
+	}
+	if !accepted {
+		return fmt.Errorf("cancel enrollment: %w", &pgconn.PgError{
+			Code:    resultCode,
+			Message: detail,
+		})
 	}
 	return nil
 }
@@ -142,6 +164,9 @@ func (d *RegistrationDAO) GetRegistrationRequestStatus(ctx context.Context, dige
 				EnrollmentID: convertPtr[int64, entity.EnrollmentID](enrollmentID),
 				PolicyCode:   policyCode.String,
 			}
+		} else if found && status.String == "rejected" && resultCode.Valid {
+			res.ErrorCode = resultCode.String
+			res.ErrorDetail = detail.String
 		}
 		out = res
 		return nil

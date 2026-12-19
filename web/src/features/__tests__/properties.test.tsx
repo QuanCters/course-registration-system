@@ -131,9 +131,12 @@ describe("Property tests: ApiClient, enrollment state, and M1.5 recovery", () =>
           }
           expect(caught).toBeInstanceOf(ApiClientError);
           const apiErr = caught as ApiClientError;
-          expect(apiErr.isUncertainNetwork).toBe(mode !== "409_receipt");
+          expect(apiErr.isUncertainNetwork).toBe(mode !== "409_receipt" && mode !== "409_concurrency");
           if (mode === "409_receipt") {
             expect(apiErr.receipt?.result_code).toBe("P1006");
+          }
+          if (mode === "409_concurrency") {
+            expect(apiErr.code).toBe("concurrency_conflict");
           }
         },
       ),
@@ -195,7 +198,7 @@ describe("Property tests: ApiClient, enrollment state, and M1.5 recovery", () =>
     );
   });
 
-  it("clears stale receipt, never retries POST, and lands on synced or sync_failed matching resync GET outcome", async () => {
+  it("clears stale receipt, never retries POST, distinguishes 40001 rollback, and lands on synced or sync_failed matching resync GET outcome", async () => {
     await fc.assert(
       fc.asyncProperty(
         fc.constantFrom("abort", "502", "504", "409_concurrency"),
@@ -268,7 +271,7 @@ describe("Property tests: ApiClient, enrollment state, and M1.5 recovery", () =>
             }
             if (url.startsWith("/api/v1/enrollments/details")) {
               enrollmentCalls++;
-              if (enrollmentCalls > 1 && resyncShouldFail) {
+              if (enrollmentCalls > 1 && resyncShouldFail && uncertainMode !== "409_concurrency") {
                 return new Response(JSON.stringify({ code: "bad_gateway", error: "down" }), { status: 502 });
               }
               return new Response(JSON.stringify({ items: [] }), { status: 200 });
@@ -325,13 +328,15 @@ describe("Property tests: ApiClient, enrollment state, and M1.5 recovery", () =>
           const submitBtn = await screen.findByTestId("submit-option-201-none");
           fireEvent.click(submitBtn);
 
-          if (resyncShouldFail) {
+          if (uncertainMode === "409_concurrency") {
+            await waitFor(() => expect(screen.getByText("concurrency_conflict")).toBeInTheDocument());
+            expect(screen.getByTestId("submit-option-201-none")).toBeEnabled();
+            expect(screen.queryByText("Chưa thể đồng bộ lại trạng thái")).not.toBeInTheDocument();
+          } else if (resyncShouldFail) {
             await waitFor(() => expect(screen.getByText("Chưa thể đồng bộ lại trạng thái")).toBeInTheDocument());
             expect(screen.getByTestId("submit-option-201-none")).toBeDisabled();
           } else {
-            await waitFor(() =>
-              expect(screen.getByText("Đã đồng bộ trạng thái mới nhất từ database")).toBeInTheDocument(),
-            );
+            await waitFor(() => expect(useRegistrationUIStore.getState().syncRecoveryStatus).toBe("synced"));
             expect(screen.getByTestId("submit-option-201-none")).toBeEnabled();
           }
           expect(postCount).toBe(1);

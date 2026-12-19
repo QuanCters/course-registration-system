@@ -30,12 +30,14 @@ type CancelEnrollmentInput struct {
 
 // RegistrationRequestStatus represents the persisted outcome of a student write request identified by request_id.
 type RegistrationRequestStatus struct {
-	RequestID  string
-	Found      bool
-	Operation  string
-	Status     string
-	HTTPStatus int16
-	Receipt    *Receipt
+	RequestID   string
+	Found       bool
+	Operation   string
+	Status      string
+	HTTPStatus  int16
+	Receipt     *Receipt
+	ErrorCode   string
+	ErrorDetail string
 }
 
 // Receipt represents the audit registration receipt returned by api.request_section.

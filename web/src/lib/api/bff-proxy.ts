@@ -6,6 +6,7 @@ import {
 } from "../auth/cookie";
 import { verifyMutationCsrf } from "../auth/csrf";
 import { resolveUpstreamTarget } from "./bff-allowlist";
+import { parsePositiveTimeoutMs } from "./timeout";
 
 export interface BffDeps {
   fetchImpl?: typeof fetch;
@@ -14,8 +15,12 @@ export interface BffDeps {
 
 const LOGIN_TIMEOUT_MS = 10_000;
 const READ_TIMEOUT_MS = 10_000;
-const MUTATION_TIMEOUT_MS = 12_000;
+const DEFAULT_MUTATION_TIMEOUT_MS = 28_000;
 const MAX_JSON_BODY_BYTES = 8192;
+
+function resolveMutationTimeoutMs(env: Record<string, string | undefined>): number {
+  return parsePositiveTimeoutMs(env.BFF_MUTATION_TIMEOUT_MS, DEFAULT_MUTATION_TIMEOUT_MS);
+}
 
 function jsonResponse(
   status: number,
@@ -68,7 +73,12 @@ function buildForwardHeaders(
 }
 
 function mapFetchFailure(err: unknown): Response {
-  const name = err instanceof Error ? err.name : typeof err === "object" && err !== null && "name" in err ? String((err as { name: unknown }).name) : "";
+  const name =
+    err instanceof Error
+      ? err.name
+      : typeof err === "object" && err !== null && "name" in err
+        ? String((err as { name: unknown }).name)
+        : "";
   if (name === "TimeoutError" || name === "AbortError") {
     return jsonResponse(504, {
       code: "gateway_timeout",
@@ -81,7 +91,9 @@ function mapFetchFailure(err: unknown): Response {
   });
 }
 
-async function readBoundedBody(req: Request): Promise<{ ok: true; text: string } | { ok: false; response: Response }> {
+async function readBoundedBody(
+  req: Request,
+): Promise<{ ok: true; text: string } | { ok: false; response: Response }> {
   const text = await req.text();
   if (new TextEncoder().encode(text).length > MAX_JSON_BODY_BYTES) {
     return {
@@ -107,6 +119,7 @@ export async function handleLogin(req: Request, deps: BffDeps = {}): Promise<Res
   }
 
   let upstream: Response;
+  let rawBody: string;
   try {
     upstream = await fetchImpl(`${getGoBaseUrl(env)}/api/v1/login`, {
       method: "POST",
@@ -114,6 +127,7 @@ export async function handleLogin(req: Request, deps: BffDeps = {}): Promise<Res
       body: bodyResult.text,
       signal: AbortSignal.timeout(LOGIN_TIMEOUT_MS),
     });
+    rawBody = await upstream.text();
   } catch (err) {
     return mapFetchFailure(err);
   }
@@ -121,7 +135,7 @@ export async function handleLogin(req: Request, deps: BffDeps = {}): Promise<Res
   if (upstream.status === 200) {
     let parsed: { access_token?: unknown; expires_at?: unknown };
     try {
-      parsed = (await upstream.json()) as { access_token?: unknown; expires_at?: unknown };
+      parsed = JSON.parse(rawBody) as { access_token?: unknown; expires_at?: unknown };
     } catch {
       return jsonResponse(502, { code: "bad_gateway", error: "Invalid upstream login response" });
     }
@@ -144,7 +158,6 @@ export async function handleLogin(req: Request, deps: BffDeps = {}): Promise<Res
   if (retryAfter) {
     extra["Retry-After"] = retryAfter;
   }
-  const rawBody = await upstream.text();
   try {
     return jsonResponse(upstream.status, JSON.parse(rawBody), extra);
   } catch {
@@ -220,14 +233,20 @@ export async function handleProxy(
     bodyText = bodyResult.text;
   }
 
+  const timeoutMs = isMutation ? resolveMutationTimeoutMs(env) : READ_TIMEOUT_MS;
   let upstream: Response;
+  let responseText: string | null = null;
   try {
     upstream = await fetchImpl(`${getGoBaseUrl(env)}${target.upstreamPath}`, {
       method: upperMethod,
       headers: buildForwardHeaders(req, env, { bearerToken: token, hasJsonBody: isMutation }),
       body: isMutation ? bodyText : undefined,
-      signal: AbortSignal.timeout(isMutation ? MUTATION_TIMEOUT_MS : READ_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
+
+    if (upstream.status !== 204 && upstream.status !== 205) {
+      responseText = await upstream.text();
+    }
   } catch (err) {
     return mapFetchFailure(err);
   }
@@ -254,8 +273,7 @@ export async function handleProxy(
     headers.set("Content-Type", "application/json");
   }
 
-  const responseText = await upstream.text();
-  return new Response(responseText, {
+  return new Response(responseText ?? "", {
     status: upstream.status,
     headers,
   });

@@ -2,6 +2,13 @@
 
 import React from "react";
 import { AlertTriangle, CheckCircle2, RefreshCw } from "lucide-react";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { useTranslation } from "@/lib/i18n";
 import type { SyncRecoveryStatus } from "@/stores/registration-ui-store";
@@ -9,11 +16,19 @@ import type { SyncRecoveryStatus } from "@/stores/registration-ui-store";
 export function SyncRecoveryBanner({
   status,
   message,
+  canStopWaiting = false,
+  unresolvedCount = 0,
   onManualResync,
+  onStopWaiting,
+  onRecheckUnresolved,
 }: {
   status: SyncRecoveryStatus;
   message?: string | null;
+  canStopWaiting?: boolean;
+  unresolvedCount?: number;
   onManualResync: () => void;
+  onStopWaiting?: () => void;
+  onRecheckUnresolved?: () => void;
 }): React.JSX.Element | null {
   const { t } = useTranslation();
 
@@ -51,6 +66,33 @@ export function SyncRecoveryBanner({
     );
   }
 
+  if (status === "unresolved") {
+    return (
+      <div
+        role="status"
+        className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950"
+      >
+        <div className="flex items-start gap-3">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+          <div>
+            <p className="font-semibold">
+              {unresolvedCount > 1
+                ? t("registration.recovery.unresolvedMultipleTitle", { count: unresolvedCount })
+                : t("registration.recovery.unresolvedTitle")}
+            </p>
+            <p className="mt-0.5 text-xs text-amber-900">{t("registration.recovery.unresolvedBody")}</p>
+          </div>
+        </div>
+        {onRecheckUnresolved && (
+          <Button size="sm" variant="secondary" onClick={onRecheckUnresolved}>
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            {t("registration.recovery.recheckAction")}
+          </Button>
+        )}
+      </div>
+    );
+  }
+
   const isNotRecorded = message === "request_not_recorded";
 
   return (
@@ -73,10 +115,37 @@ export function SyncRecoveryBanner({
           </p>
         </div>
       </div>
-      <Button size="sm" variant="secondary" onClick={onManualResync}>
-        <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-        {t("common.actions.reloadState")}
-      </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" variant="secondary" onClick={onManualResync}>
+          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+          {t("registration.recovery.recheckAction")}
+        </Button>
+
+        {canStopWaiting && onStopWaiting && (
+          <AlertDialog>
+            <AlertDialogTrigger asChild>
+              <Button size="sm" variant="ghost">
+                {t("registration.recovery.stopWaitingAction")}
+              </Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent
+              title={t("registration.recovery.stopWaitingTitle")}
+              description={t("registration.recovery.stopWaitingDescription")}
+            >
+              <AlertDialogCancel asChild>
+                <Button size="sm" variant="secondary">
+                  {t("common.actions.cancel")}
+                </Button>
+              </AlertDialogCancel>
+              <AlertDialogAction asChild>
+                <Button size="sm" variant="primary" onClick={onStopWaiting}>
+                  {t("common.actions.confirm")}
+                </Button>
+              </AlertDialogAction>
+            </AlertDialogContent>
+          </AlertDialog>
+        )}
+      </div>
     </div>
   );
 }

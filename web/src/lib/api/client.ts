@@ -1,10 +1,12 @@
 "use client";
 
 import React, { createContext, useContext } from "react";
+import { DEFAULT_BROWSER_MUTATION_TIMEOUT_MS, parsePositiveTimeoutMs } from "./timeout";
 import type {
   AuthStatusResponse,
   CancelRegistrationRequest,
   EnrollmentDetailsResponse,
+  ErrorResponse,
   LoginRequest,
   MeResponse,
   OfferingsResponse,
@@ -15,7 +17,8 @@ import type {
   SemestersResponse,
 } from "@/types/api";
 
-const DEFAULT_CLIENT_TIMEOUT_MS = 15_000;
+const DEFAULT_READ_TIMEOUT_MS = 15_000;
+const DEFAULT_MUTATION_TIMEOUT_MS = DEFAULT_BROWSER_MUTATION_TIMEOUT_MS;
 
 export class ApiClientError extends Error {
   readonly status: number;
@@ -49,6 +52,7 @@ export class ApiClientError extends Error {
 export interface ApiClientOptions {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  mutationTimeoutMs?: number;
   onUnauthorized?: () => void;
 }
 
@@ -66,6 +70,8 @@ export interface ApiClient {
   requestSection: (body: RegistrationRequest) => Promise<ReceiptResponse>;
   cancelEnrollment: (body: CancelRegistrationRequest) => Promise<void>;
   getRegistrationRequestStatus: (requestId: string) => Promise<RegistrationRequestStatusResponse>;
+  getServerNowMs?: () => number;
+  setMutationTimeoutMs?: (ms: number) => void;
 }
 
 function isReceiptShape(value: unknown): value is ReceiptResponse {
@@ -73,10 +79,21 @@ function isReceiptShape(value: unknown): value is ReceiptResponse {
     return false;
   }
   const obj = value as Record<string, unknown>;
-  return typeof obj.turn_no === "number" && typeof obj.result_code === "string";
+  return (
+    typeof obj.turn_no === "number" &&
+    Number.isFinite(obj.turn_no) &&
+    typeof obj.accepted === "boolean" &&
+    typeof obj.result_code === "string" &&
+    typeof obj.detail === "string" &&
+    (obj.enrollment_id === null ||
+      (typeof obj.enrollment_id === "number" && Number.isFinite(obj.enrollment_id))) &&
+    (obj.policy_code === null ||
+      obj.policy_code === undefined ||
+      typeof obj.policy_code === "string")
+  );
 }
 
-function isErrorShape(value: unknown): value is { code: string; error: string } {
+function isErrorShape(value: unknown): value is ErrorResponse {
   if (!value || typeof value !== "object") {
     return false;
   }
@@ -84,17 +101,54 @@ function isErrorShape(value: unknown): value is { code: string; error: string } 
   return typeof obj.code === "string" && typeof obj.error === "string";
 }
 
+function isRequestStatusShape(value: unknown): value is RegistrationRequestStatusResponse {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const obj = value as Record<string, unknown>;
+  if (typeof obj.request_id !== "string" || typeof obj.found !== "boolean") {
+    return false;
+  }
+  if (obj.receipt !== undefined && !isReceiptShape(obj.receipt)) {
+    return false;
+  }
+  if (obj.error !== undefined && !isErrorShape(obj.error)) {
+    return false;
+  }
+  return true;
+}
+
 export function createApiClient(options: ApiClientOptions = {}): ApiClient {
   const fetchImpl = options.fetchImpl ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
-  const timeoutMs = options.timeoutMs ?? DEFAULT_CLIENT_TIMEOUT_MS;
+  const readTimeoutMs = options.timeoutMs ?? DEFAULT_READ_TIMEOUT_MS;
+  let mutationTimeoutMs =
+    options.mutationTimeoutMs ??
+    options.timeoutMs ??
+    parsePositiveTimeoutMs(process.env.NEXT_PUBLIC_MUTATION_TIMEOUT_MS, DEFAULT_MUTATION_TIMEOUT_MS);
+  let serverClockOffsetMs = 0;
+
+  function syncServerClock(headers: Headers): void {
+    const dateHeader = headers.get("date");
+    if (!dateHeader) {
+      return;
+    }
+    const serverMs = Date.parse(dateHeader);
+    if (Number.isFinite(serverMs)) {
+      serverClockOffsetMs = serverMs - Date.now();
+    }
+  }
 
   async function request<T>(
     path: string,
     init: RequestInit = {},
-    requestOptions?: { validateOk?: (value: unknown) => boolean },
+    requestOptions?: {
+      validateOk?: (value: unknown) => boolean;
+      timeoutMs?: number;
+    },
   ): Promise<T> {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const effectiveTimeoutMs = requestOptions?.timeoutMs ?? readTimeoutMs;
+    const timer = setTimeout(() => controller.abort(), effectiveTimeoutMs);
     const method = (init.method ?? "GET").toUpperCase();
     const isMutation = method !== "GET" && method !== "HEAD";
 
@@ -114,6 +168,8 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
         credentials: "same-origin",
         signal: controller.signal,
       });
+
+      syncServerClock(res.headers);
 
       if (res.status === 204 || res.status === 205) {
         return undefined as T;
@@ -156,7 +212,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
       options.onUnauthorized?.();
     }
 
-    if (res.status === 409 && isReceiptShape(parsed)) {
+    if (res.status === 409 && isReceiptShape(parsed) && parsed.accepted === false) {
       throw new ApiClientError(409, parsed.result_code, parsed.detail || parsed.result_code, {
         receipt: parsed,
         isUncertainNetwork: false,
@@ -176,7 +232,6 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     const isUncertainNetwork =
       res.status === 502 ||
       res.status === 504 ||
-      errCode === "concurrency_conflict" ||
       errCode === "gateway_timeout" ||
       errCode === "bad_gateway";
 
@@ -222,17 +277,34 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
           method: "POST",
           body: JSON.stringify(body),
         },
-        { validateOk: isReceiptShape },
+        {
+          timeoutMs: mutationTimeoutMs,
+          validateOk: (val) => isReceiptShape(val) && val.accepted === true,
+        },
       ),
     cancelEnrollment: (body) =>
-      request<void>("/api/v1/registrations/cancel", {
-        method: "POST",
-        body: JSON.stringify(body),
-      }),
+      request<void>(
+        "/api/v1/registrations/cancel",
+        {
+          method: "POST",
+          body: JSON.stringify(body),
+        },
+        {
+          timeoutMs: mutationTimeoutMs,
+        },
+      ),
     getRegistrationRequestStatus: (requestId) =>
       request<RegistrationRequestStatusResponse>(
         `/api/v1/registrations/requests/${encodeURIComponent(requestId)}`,
+        {},
+        { validateOk: isRequestStatusShape },
       ),
+    getServerNowMs: () => Date.now() + serverClockOffsetMs,
+    setMutationTimeoutMs: (ms) => {
+      if (Number.isFinite(ms) && ms > 0) {
+        mutationTimeoutMs = Math.floor(ms);
+      }
+    },
   };
 }
 
