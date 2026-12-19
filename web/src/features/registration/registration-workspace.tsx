@@ -74,6 +74,7 @@ export function RegistrationWorkspace({
   const lastUncertainRequestId = useRegistrationUIStore((s) => s.lastUncertainRequestId);
   const lastUncertainOfferingId = useRegistrationUIStore((s) => s.lastUncertainOfferingId);
   const listsRefreshedAfterPoll = useRegistrationUIStore((s) => s.listsRefreshedAfterPoll);
+  const activeUncertainRequest = useRegistrationUIStore((s) => s.activeUncertainRequest);
   const unresolvedRequests = useRegistrationUIStore((s) => s.unresolvedRequests);
   const setSelectedSemesterId = useRegistrationUIStore((s) => s.setSelectedSemesterId);
   const setSelectedOfferingId = useRegistrationUIStore((s) => s.setSelectedOfferingId);
@@ -293,13 +294,14 @@ export function RegistrationWorkspace({
           canStopWaiting={
             syncRecoveryStatus === "sync_failed" &&
             listsRefreshedAfterPoll &&
-            lastUncertainRequestId !== null
+            lastUncertainRequestId !== null &&
+            !activeUncertainRequest?.outcomeConfirmed
           }
           unresolvedCount={unresolvedRequests.length}
           onManualResync={() => {
             void resyncRegistrationState(
               queryClient,
-              effectiveSemesterId,
+              activeUncertainRequest?.semesterId ?? effectiveSemesterId,
               lastUncertainOfferingId ?? selectedOfferingId,
               {
                 client: apiClient,
@@ -311,16 +313,16 @@ export function RegistrationWorkspace({
           }}
           onStopWaiting={stopWaitingForConfirmation}
           onRecheckUnresolved={() => {
-            if (unresolvedRequests.length === 0 && !lastUncertainRequestId) {
+            if (unresolvedRequests.length === 0) {
               return;
             }
             void resyncRegistrationState(
               queryClient,
-              effectiveSemesterId,
+              unresolvedRequests[0]?.semesterId ?? effectiveSemesterId,
               unresolvedRequests[0]?.offeringId ?? selectedOfferingId,
               {
                 client: apiClient,
-                requestId: unresolvedRequests[0]?.requestId ?? lastUncertainRequestId,
+                requestId: unresolvedRequests[0]?.requestId ?? null,
                 requireConfirmation: true,
                 pollDelaysMs: [0],
                 fromUnresolvedBanner: true,

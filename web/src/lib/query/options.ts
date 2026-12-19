@@ -151,11 +151,18 @@ async function applyConfirmedOutcome(
 
 async function refetchRegistrationLists(
   queryClient: QueryClient,
-  semesterId: number | null,
+  semesterIds: number | null | Array<number | null>,
   offeringIds: number | null | Array<number | null>,
 ): Promise<void> {
   const tasks: Array<Promise<unknown>> = [];
-  if (semesterId !== null) {
+  const uniqueSemesterIds = new Set<number>();
+  const rawSemList = Array.isArray(semesterIds) ? semesterIds : [semesterIds];
+  for (const id of rawSemList) {
+    if (id !== null && id > 0) {
+      uniqueSemesterIds.add(id);
+    }
+  }
+  for (const semesterId of uniqueSemesterIds) {
     tasks.push(
       queryClient.refetchQueries(
         { queryKey: queryKeys.enrollmentDetails(semesterId), exact: true },
@@ -201,94 +208,134 @@ export async function resyncRegistrationState(
   offeringId: number | null,
   options: ResyncOptions = {},
 ): Promise<boolean> {
-  const store = useRegistrationUIStore.getState();
+  const initialStore = useRegistrationUIStore.getState();
+  const startEpoch = initialStore.sessionEpoch;
   const client = options.client ?? defaultApiClient;
   const requestId = options.requestId ?? null;
   const requireConfirmation = options.requireConfirmation ?? Boolean(requestId);
   const pollDelaysMs = options.pollDelaysMs ?? DEFAULT_RECOVERY_POLL_DELAYS_MS;
   const fromUnresolvedBanner = options.fromUnresolvedBanner ?? false;
 
-  if (!fromUnresolvedBanner) {
-    store.setSyncRecovery("syncing", "network_uncertain", { requestId, offeringId });
-  }
+  const isStaleSession = (): boolean =>
+    useRegistrationUIStore.getState().sessionEpoch !== startEpoch;
 
-  try {
-    if (fromUnresolvedBanner) {
-      const pending =
-        store.unresolvedRequests.length > 0
-          ? [...store.unresolvedRequests]
-          : requestId
-            ? [{ requestId, offeringId }]
-            : [];
-      const affectedOfferings: Array<number | null> = [offeringId];
-      for (const item of pending) {
+  if (fromUnresolvedBanner) {
+    const snapshot = [...initialStore.unresolvedRequests];
+    if (snapshot.length === 0) {
+      return true;
+    }
+    const confirmedIds: string[] = [];
+    const affectedSemesters: Array<number | null> = [semesterId];
+    const affectedOfferings: Array<number | null> = [offeringId];
+
+    try {
+      for (const item of snapshot) {
+        affectedSemesters.push(item.semesterId);
         affectedOfferings.push(item.offeringId);
+        if (item.outcomeConfirmed) {
+          confirmedIds.push(item.requestId);
+          continue;
+        }
         const status = await client.getRegistrationRequestStatus(item.requestId);
+        if (isStaleSession()) {
+          return false;
+        }
         if (status.found) {
+          confirmedIds.push(item.requestId);
+          useRegistrationUIStore.getState().markUnresolvedOutcomeConfirmed(item.requestId);
           await applyConfirmedOutcome(queryClient, status);
-          useRegistrationUIStore.getState().removeUnresolvedRequest(item.requestId);
+          if (isStaleSession()) {
+            return false;
+          }
         }
       }
 
-      await refetchRegistrationLists(queryClient, semesterId, affectedOfferings);
-
-      const latestStore = useRegistrationUIStore.getState();
-      if (latestStore.unresolvedRequests.length > 0) {
-        latestStore.setSyncRecovery("unresolved", "request_not_recorded");
+      await refetchRegistrationLists(queryClient, affectedSemesters, affectedOfferings);
+      if (isStaleSession()) {
         return false;
       }
-      latestStore.setSyncRecovery("synced", null);
-      return true;
+
+      useRegistrationUIStore.getState().finishUnresolvedCheck({
+        confirmedIds,
+        listsRefreshed: true,
+      });
+      const latest = useRegistrationUIStore.getState();
+      return latest.unresolvedRequests.length === 0 && latest.activeUncertainRequest === null;
+    } catch (err) {
+      if (isStaleSession()) {
+        return false;
+      }
+      const msg = err instanceof ApiClientError ? err.code : "network_uncertain";
+      useRegistrationUIStore.getState().finishUnresolvedCheck({
+        confirmedIds,
+        listsRefreshed: false,
+        errorMessage: msg,
+      });
+      return false;
     }
+  }
 
-    let requestConfirmed = !requireConfirmation || !requestId;
+  const alreadyConfirmed =
+    requestId !== null &&
+    initialStore.activeUncertainRequest?.requestId === requestId &&
+    initialStore.activeUncertainRequest.outcomeConfirmed;
 
-    if (requestId) {
+  initialStore.startActiveRecovery({
+    requestId,
+    semesterId,
+    offeringId,
+  });
+
+  let requestConfirmed = alreadyConfirmed || !requireConfirmation || !requestId;
+
+  try {
+    if (requestId && !alreadyConfirmed) {
       const delays = requireConfirmation ? pollDelaysMs : [0];
       for (const delayMs of delays) {
         if (delayMs > 0) {
           await sleep(delayMs);
         }
+        if (isStaleSession()) {
+          return false;
+        }
         const status = await client.getRegistrationRequestStatus(requestId);
+        if (isStaleSession()) {
+          return false;
+        }
         if (status.found) {
           requestConfirmed = true;
+          useRegistrationUIStore.getState().markActiveOutcomeConfirmed(requestId);
           await applyConfirmedOutcome(queryClient, status);
-          useRegistrationUIStore.getState().removeUnresolvedRequest(requestId);
+          if (isStaleSession()) {
+            return false;
+          }
           break;
         }
       }
     }
 
     await refetchRegistrationLists(queryClient, semesterId, offeringId);
-
-    const latestStore = useRegistrationUIStore.getState();
-    if (!requestConfirmed) {
-      latestStore.setSyncRecovery("sync_failed", "request_not_recorded", {
-        requestId,
-        offeringId,
-        listsRefreshedAfterPoll: true,
-      });
+    if (isStaleSession()) {
       return false;
     }
 
-    if (latestStore.unresolvedRequests.length > 0) {
-      latestStore.setSyncRecovery("unresolved", null);
-    } else {
-      latestStore.setSyncRecovery("synced", null);
-    }
-    return true;
+    useRegistrationUIStore.getState().finishActiveRecovery({
+      requestId,
+      confirmed: requestConfirmed,
+      listsRefreshed: true,
+    });
+    return requestConfirmed;
   } catch (err) {
-    const msg = err instanceof ApiClientError ? err.code : "network_uncertain";
-    const latestStore = useRegistrationUIStore.getState();
-    if (fromUnresolvedBanner) {
-      latestStore.setSyncRecovery("unresolved", msg);
-    } else {
-      latestStore.setSyncRecovery("sync_failed", msg, {
-        requestId,
-        offeringId,
-        listsRefreshedAfterPoll: false,
-      });
+    if (isStaleSession()) {
+      return false;
     }
+    const msg = err instanceof ApiClientError ? err.code : "network_uncertain";
+    useRegistrationUIStore.getState().finishActiveRecovery({
+      requestId,
+      confirmed: requestConfirmed,
+      listsRefreshed: false,
+      errorMessage: msg,
+    });
     return false;
   }
 }
@@ -299,34 +346,66 @@ export async function checkUnresolvedRequestsOnce(
   fallbackOfferingId: number | null,
   clientOverride?: ApiClient,
 ): Promise<boolean> {
+  const initialStore = useRegistrationUIStore.getState();
+  const startEpoch = initialStore.sessionEpoch;
   const client = clientOverride ?? defaultApiClient;
-  const snapshot = [...useRegistrationUIStore.getState().unresolvedRequests];
+  const snapshot = [...initialStore.unresolvedRequests];
   if (snapshot.length === 0) {
     return false;
   }
 
-  let confirmedAny = false;
+  const isStaleSession = (): boolean =>
+    useRegistrationUIStore.getState().sessionEpoch !== startEpoch;
+
+  const confirmedIds: string[] = [];
+  const affectedSemesters: Array<number | null> = [semesterId];
   const affectedOfferings: Array<number | null> = [fallbackOfferingId];
   try {
     for (const item of snapshot) {
+      affectedSemesters.push(item.semesterId);
       affectedOfferings.push(item.offeringId);
+      if (item.outcomeConfirmed) {
+        confirmedIds.push(item.requestId);
+        continue;
+      }
       const status = await client.getRegistrationRequestStatus(item.requestId);
+      if (isStaleSession()) {
+        return false;
+      }
       if (status.found) {
-        confirmedAny = true;
+        confirmedIds.push(item.requestId);
+        useRegistrationUIStore.getState().markUnresolvedOutcomeConfirmed(item.requestId);
         await applyConfirmedOutcome(queryClient, status);
-        useRegistrationUIStore.getState().removeUnresolvedRequest(item.requestId);
+        if (isStaleSession()) {
+          return false;
+        }
       }
     }
-    if (confirmedAny) {
-      await refetchRegistrationLists(queryClient, semesterId, affectedOfferings);
+    if (confirmedIds.length > 0) {
+      await refetchRegistrationLists(queryClient, affectedSemesters, affectedOfferings);
+      if (isStaleSession()) {
+        return false;
+      }
+      useRegistrationUIStore.getState().finishUnresolvedCheck({
+        confirmedIds,
+        listsRefreshed: true,
+      });
+      return true;
     }
-    const store = useRegistrationUIStore.getState();
-    if (store.unresolvedRequests.length === 0 && store.syncRecoveryStatus === "unresolved") {
-      store.setSyncRecovery("synced", null);
+    return false;
+  } catch (err) {
+    if (isStaleSession()) {
+      return false;
     }
-    return confirmedAny;
-  } catch {
-    return confirmedAny;
+    if (confirmedIds.length > 0) {
+      const msg = err instanceof ApiClientError ? err.code : "network_uncertain";
+      useRegistrationUIStore.getState().finishUnresolvedCheck({
+        confirmedIds,
+        listsRefreshed: false,
+        errorMessage: msg,
+      });
+    }
+    return false;
   }
 }
 
